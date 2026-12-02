@@ -11,8 +11,27 @@ import {
   sortWordBook,
 } from "./format.mjs";
 
+const ICONS = {
+  speaker: `<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.2h2.6L9 3.5v9L5.6 9.8H3z"/><path d="M11.2 5.6a3.5 3.5 0 0 1 0 4.8"/></svg>`,
+  star: `<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2l1.8 3.6 4 .6-2.9 2.8.7 4-3.6-1.9-3.6 1.9.7-4-2.9-2.8 4-.6z"/></svg>`,
+  starFilled: `<svg class="ico" viewBox="0 0 16 16" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2l1.8 3.6 4 .6-2.9 2.8.7 4-3.6-1.9-3.6 1.9.7-4-2.9-2.8 4-.6z"/></svg>`,
+  copy: `<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="1.2"/><path d="M11 5V3.7A1.2 1.2 0 0 0 9.8 2.5H3.7A1.2 1.2 0 0 0 2.5 3.7v6.1A1.2 1.2 0 0 0 3.7 11H5"/></svg>`,
+  edit: `<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.3 2.5l2.2 2.2-7.6 7.6-2.7.5.5-2.7z"/></svg>`,
+  trash: `<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/></svg>`,
+  close: `<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>`,
+  chevron: `<svg class="ico ico-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>`,
+};
+
+const VALID_TABS = new Set(["translate", "wordbook", "document", "history", "engines"]);
+
 const state = {
   activeTab: "translate",
+  resultMode: "single",
+  compareResults: null,
+  compareLoading: false,
+  inputHeightPx: null,
+  wotdCollapsed: false,
+  docControlsCollapsed: false,
   config: {
     isZh: false,
     engine: "microsoft",
@@ -87,6 +106,15 @@ async function copyText(text) {
   }
 }
 
+function syncTogglePill(inputId) {
+  const input = $(inputId);
+  if (!input) return;
+  const pill = input.closest(".toggle-pill");
+  if (pill) {
+    pill.classList.toggle("is-checked", !!input.checked);
+  }
+}
+
 function applyLocale() {
   const zh = !!state.config.isZh;
   document.documentElement.lang = zh ? "zh-CN" : "en";
@@ -98,6 +126,10 @@ function applyLocale() {
     const key = el.getAttribute("data-i18n-ph");
     if (key) el.placeholder = t(zh, key);
   }
+  for (const el of document.querySelectorAll("[data-i18n-title]")) {
+    const key = el.getAttribute("data-i18n-title");
+    if (key) el.title = t(zh, key);
+  }
   const srcInput = $("source-input");
   if (srcInput) {
     srcInput.placeholder = zh
@@ -108,19 +140,193 @@ function applyLocale() {
   if (wbSearch) {
     wbSearch.placeholder = zh ? "搜索生词、译文、标签..." : "Search word, translation, tag...";
   }
+  const docToggleBtn = $("btn-doc-toggle-controls");
+  if (docToggleBtn) {
+    docToggleBtn.textContent = t(zh, state.docControlsCollapsed ? "docExpandControls" : "docFoldControls");
+  }
 }
 
 function switchTab(tab) {
-  state.activeTab = tab;
+  const target = VALID_TABS.has(tab) ? tab : "translate";
+  state.activeTab = target;
   for (const btn of document.querySelectorAll(".tab-btn")) {
-    const active = btn.dataset.tab === tab;
+    const active = btn.dataset.tab === target;
     btn.classList.toggle("active", active);
     btn.setAttribute("aria-selected", active ? "true" : "false");
   }
   for (const panel of document.querySelectorAll(".tab-panel")) {
     const id = panel.id.replace("panel-", "");
-    panel.hidden = id !== tab;
+    panel.hidden = id !== target;
   }
+  if (target === "translate") {
+    syncInputAutoHeight();
+  }
+}
+
+function syncInputAutoHeight() {
+  const pane = $("translate-input-pane");
+  const textarea = $("source-input");
+  if (!pane || !textarea) return;
+  if (state.inputHeightPx !== null) {
+    pane.style.height = `${state.inputHeightPx}px`;
+    textarea.style.height = "";
+    return;
+  }
+  pane.style.height = "";
+  textarea.style.height = "auto";
+  const clamped = Math.max(48, Math.min(116, textarea.scrollHeight || 48));
+  textarea.style.height = `${clamped}px`;
+}
+
+function setupSplitter() {
+  const splitter = $("translate-splitter");
+  const pane = $("translate-input-pane");
+  const panel = $("panel-translate");
+  if (!splitter || !pane || !panel) return;
+
+  const clampPaneHeight = (rawPx) => {
+    const panelHeight = panel.getBoundingClientRect().height;
+    const maxPx = panelHeight > 160 ? Math.floor(panelHeight * 0.6) : 280;
+    return Math.max(76, Math.min(maxPx, Math.round(rawPx)));
+  };
+
+  let dragging = false;
+  let startY = 0;
+  let startHeight = 0;
+
+  splitter.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    dragging = true;
+    startY = e.clientY;
+    startHeight = pane.getBoundingClientRect().height;
+    splitter.classList.add("dragging");
+    splitter.setPointerCapture?.(e.pointerId);
+    e.preventDefault();
+  });
+
+  splitter.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    const nextHeight = clampPaneHeight(startHeight + (e.clientY - startY));
+    state.inputHeightPx = nextHeight;
+    syncInputAutoHeight();
+  });
+
+  const endDrag = (e) => {
+    if (!dragging) return;
+    dragging = false;
+    splitter.classList.remove("dragging");
+    if (e?.pointerId !== undefined) {
+      try {
+        splitter.releasePointerCapture?.(e.pointerId);
+      } catch {}
+    }
+  };
+
+  splitter.addEventListener("pointerup", endDrag);
+  splitter.addEventListener("pointercancel", endDrag);
+
+  splitter.addEventListener("dblclick", () => {
+    state.inputHeightPx = null;
+    syncInputAutoHeight();
+  });
+
+  splitter.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+    e.preventDefault();
+    const cur = state.inputHeightPx ?? pane.getBoundingClientRect().height;
+    const delta = e.key === "ArrowUp" ? -16 : 16;
+    state.inputHeightPx = clampPaneHeight(cur + delta);
+    syncInputAutoHeight();
+  });
+}
+
+function updateResultHeaderActions() {
+  const isSingle = state.resultMode === "single";
+  const hasRes = !!state.lastResult;
+  const disableSingleActions = !isSingle || !hasRes;
+  if ($("btn-speak-target")) $("btn-speak-target").disabled = disableSingleActions;
+  if ($("btn-star-result")) $("btn-star-result").disabled = disableSingleActions;
+  if ($("btn-copy-result")) $("btn-copy-result").disabled = disableSingleActions;
+}
+
+function setResultMode(mode) {
+  const next = mode === "compare" ? "compare" : "single";
+  state.resultMode = next;
+  const singleBtn = $("btn-mode-result");
+  const compareBtn = $("btn-mode-compare");
+  if (singleBtn) {
+    singleBtn.classList.toggle("active", next === "single");
+    singleBtn.setAttribute("aria-selected", next === "single" ? "true" : "false");
+  }
+  if (compareBtn) {
+    compareBtn.classList.toggle("active", next === "compare");
+    compareBtn.setAttribute("aria-selected", next === "compare" ? "true" : "false");
+  }
+
+  const compareCard = $("compare-card");
+  if (compareCard) compareCard.hidden = next !== "compare";
+
+  if (next === "compare") {
+    if ($("result-empty")) $("result-empty").hidden = true;
+    if ($("result-card")) $("result-card").hidden = true;
+  } else {
+    if ($("result-empty")) $("result-empty").hidden = !!state.lastResult;
+    if ($("result-card")) $("result-card").hidden = !state.lastResult;
+  }
+
+  updateResultHeaderActions();
+}
+
+function renderCompareResults() {
+  const zh = !!state.config.isZh;
+  const badge = $("compare-count-badge");
+  const emptyEl = $("compare-empty");
+  const listEl = $("compare-list");
+  if (!listEl || !emptyEl) return;
+
+  if (state.compareLoading) {
+    emptyEl.hidden = true;
+    listEl.innerHTML = `<div class="compare-row"><div class="muted-meta">${escapeHtml(t(zh, "compareLoading"))}</div></div>`;
+    if (badge) badge.hidden = true;
+    return;
+  }
+
+  const rows = state.compareResults;
+  if (!rows || !rows.length) {
+    emptyEl.hidden = false;
+    listEl.innerHTML = "";
+    if (badge) badge.hidden = true;
+    return;
+  }
+
+  emptyEl.hidden = true;
+  if (badge) {
+    badge.hidden = false;
+    badge.textContent = String(rows.length);
+  }
+
+  listEl.innerHTML = rows
+    .map((row) =>
+      row.ok
+        ? `<div class="compare-row">
+            <div class="compare-head">
+              <span class="compare-engine-name">${escapeHtml(row.name)}</span>
+              <div class="toolbar-right">
+                <span class="pill pill-muted">${escapeHtml(formatLatency(row.latencyMs, row.fromCache, t(zh, "cachedBadge")))}</span>
+                <button type="button" class="btn btn-ghost btn-icon" data-compare-copy="${escapeHtml(row.translation)}" title="${escapeHtml(t(zh, "copy"))}" aria-label="${escapeHtml(t(zh, "copy"))}">${ICONS.copy}</button>
+              </div>
+            </div>
+            <div class="wb-translation">${escapeHtml(row.translation)}</div>
+          </div>`
+        : `<div class="compare-row">
+            <div class="compare-head">
+              <span class="compare-engine-name">${escapeHtml(row.name)}</span>
+              <span class="pill pill-warn">ERR</span>
+            </div>
+            <div class="muted-meta">${escapeHtml(row.error)}</div>
+          </div>`
+    )
+    .join("");
 }
 
 function renderSelectOptions() {
@@ -151,18 +357,17 @@ function renderSelectOptions() {
     $("target-lang-select").innerHTML = buildLangOpts(state.config.targetLanguage || "auto");
   }
 
-  const activeEngine = (state.config.engines || []).find((e) => e.id === state.config.engine);
-  if ($("active-engine-badge")) {
-    $("active-engine-badge").textContent = activeEngine ? activeEngine.name : state.config.engine;
-  }
   if ($("auto-split-checkbox")) {
     $("auto-split-checkbox").checked = !!state.config.autoSplitWords;
+    syncTogglePill("auto-split-checkbox");
   }
   if ($("instant-translate-checkbox")) {
     $("instant-translate-checkbox").checked = state.config.instantTranslation !== false;
+    syncTogglePill("instant-translate-checkbox");
   }
   if ($("doc-bilingual-checkbox")) {
     $("doc-bilingual-checkbox").checked = !!state.config.docBilingualMode;
+    syncTogglePill("doc-bilingual-checkbox");
   }
   if ($("tts-engine-select")) {
     $("tts-engine-select").value = state.config.ttsEngine || "auto";
@@ -184,30 +389,26 @@ function updateSplitPreview() {
   const el = $("split-preview");
   if (el) {
     el.textContent = split ? `${t(state.config.isZh, "splitPreviewPrefix")}${split}` : "";
+    el.hidden = !split;
   }
 }
 
 function renderResult() {
   const zh = !!state.config.isZh;
   const res = state.lastResult;
-  const empty = $("result-empty");
-  const card = $("result-card");
   const starBtn = $("btn-star-result");
 
-  if (!res) {
-    if (empty) empty.hidden = false;
-    if (card) card.hidden = true;
-    if (starBtn) starBtn.disabled = true;
-    return;
+  if (starBtn) {
+    starBtn.classList.toggle("is-starred", !!(res && state.inWordbook));
+    starBtn.innerHTML = res && state.inWordbook ? ICONS.starFilled : ICONS.star;
+    starBtn.title = res && state.inWordbook ? t(zh, "savedWord") : t(zh, "saveWord");
+    starBtn.setAttribute("aria-label", starBtn.title);
   }
 
-  if (empty) empty.hidden = true;
-  if (card) card.hidden = false;
-  if (starBtn) {
-    starBtn.disabled = false;
-    starBtn.innerHTML = state.inWordbook
-      ? `★ <span>${escapeHtml(t(zh, "savedWord"))}</span>`
-      : `☆ <span>${escapeHtml(t(zh, "saveWord"))}</span>`;
+  setResultMode(state.resultMode);
+
+  if (!res) {
+    return;
   }
 
   const spellEl = $("spell-banner");
@@ -243,12 +444,27 @@ function renderResult() {
     phRow.innerHTML = phParts
       .map(
         (p) =>
-          `<button type="button" class="phonetic-btn" data-tts-accent="${escapeHtml(p.accent)}">🔊 ${escapeHtml(p.label)}</button>`
+          `<button type="button" class="phonetic-btn" data-tts-accent="${escapeHtml(p.accent)}">${ICONS.speaker}<span>${escapeHtml(p.label)}</span></button>`
       )
       .join("");
   } else {
     phRow.hidden = true;
     phRow.innerHTML = "";
+  }
+
+  const repSec = $("replace-section");
+  const repList = $("replace-list");
+  if (state.lastCandidates?.length) {
+    repSec.hidden = false;
+    repList.innerHTML = state.lastCandidates
+      .map(
+        (c) =>
+          `<button type="button" class="chip-btn" data-replace="${escapeHtml(c.text)}" title="Replace in active editor"><span class="chip-code">${escapeHtml(c.text)}</span><span class="chip-style">${escapeHtml(c.style)}</span></button>`
+      )
+      .join("");
+  } else {
+    repSec.hidden = true;
+    repList.innerHTML = "";
   }
 
   const dictSec = $("dict-section");
@@ -295,34 +511,29 @@ function renderResult() {
     exSec.hidden = true;
     exList.innerHTML = "";
   }
-
-  const repSec = $("replace-section");
-  const repList = $("replace-list");
-  if (state.lastCandidates?.length) {
-    repSec.hidden = false;
-    repList.innerHTML = state.lastCandidates
-      .map(
-        (c) =>
-          `<button type="button" class="chip-btn" data-replace="${escapeHtml(c.text)}" title="Replace in active editor"><span class="chip-code">${escapeHtml(c.text)}</span><span class="chip-style">${escapeHtml(c.style)}</span></button>`
-      )
-      .join("");
-  } else {
-    repSec.hidden = true;
-    repList.innerHTML = "";
-  }
 }
 
 function renderWordOfTheDay() {
   const card = $("wotd-card");
   const body = $("wotd-body");
+  const preview = $("wotd-preview");
   if (!card || !body) return;
   const entry = state.wordOfTheDay;
   if (!entry) {
     card.hidden = true;
     body.innerHTML = "";
+    if (preview) {
+      preview.hidden = true;
+      preview.textContent = "";
+    }
     return;
   }
   card.hidden = false;
+  card.classList.toggle("is-collapsed", !!state.wotdCollapsed);
+  if (preview) {
+    preview.hidden = !state.wotdCollapsed;
+    preview.textContent = `${entry.word} — ${entry.translation}`;
+  }
   const ph = entry.phonetic ? `<span class="muted-meta">/${escapeHtml(entry.phonetic.replaceAll("/", ""))}/</span>` : "";
   const extra = entry.explains?.length ? `<div class="muted-meta">${escapeHtml(entry.explains[0])}</div>` : "";
   body.innerHTML = `
@@ -391,17 +602,19 @@ function renderWordBook() {
       const editForm = editing
         ? `<div class="wb-edit-form" data-edit-id="${escapeHtml(e.id)}">
             <input type="text" class="input wb-edit-trans" value="${escapeHtml(e.translation)}" placeholder="Translation" />
-            <input type="text" class="input wb-edit-phonetic" value="${escapeHtml(e.phonetic || "")}" placeholder="Phonetic" />
-            <input type="text" class="input wb-edit-tags" value="${escapeHtml((e.tags || []).join(", "))}" placeholder="tag1, tag2" />
+            <div class="form-grid-2">
+              <input type="text" class="input wb-edit-phonetic" value="${escapeHtml(e.phonetic || "")}" placeholder="Phonetic" />
+              <input type="text" class="input wb-edit-tags" value="${escapeHtml((e.tags || []).join(", "))}" placeholder="tag1, tag2" />
+            </div>
             <input type="text" class="input wb-edit-note" value="${escapeHtml(e.note)}" placeholder="Note" />
-            <div class="control-row">
-              <label class="checkbox-inline">
+            <div class="sub-header">
+              <label class="toggle-pill ${e.mastered ? "is-checked" : ""}">
                 <input type="checkbox" class="wb-edit-mastered" ${e.mastered ? "checked" : ""} />
                 <span>${escapeHtml(t(zh, "masteredTag"))}</span>
               </label>
               <div class="footer-actions">
-                <button type="button" class="btn btn-ghost" data-wb-cancel>${escapeHtml(t(zh, "cancel"))}</button>
-                <button type="button" class="btn btn-primary" data-wb-save="${escapeHtml(e.id)}">${escapeHtml(t(zh, "saveChanges"))}</button>
+                <button type="button" class="btn btn-ghost btn-compact" data-wb-cancel>${escapeHtml(t(zh, "cancel"))}</button>
+                <button type="button" class="btn btn-primary btn-compact" data-wb-save="${escapeHtml(e.id)}">${escapeHtml(t(zh, "saveChanges"))}</button>
               </div>
             </div>
           </div>`
@@ -409,18 +622,19 @@ function renderWordBook() {
 
       return `<div class="wb-card" data-wb-id="${escapeHtml(e.id)}">
         <div class="wb-card-head">
-          <div>
-            <span class="wb-word">${escapeHtml(e.word)}</span> ${ph}
+          <div class="wb-word-group">
+            <span class="wb-word">${escapeHtml(e.word)}</span>
+            ${ph}
           </div>
           <div class="toolbar-right">
-            <button type="button" class="btn btn-ghost" data-wb-speak="${escapeHtml(e.word)}" data-wb-lang="${escapeHtml(e.sourceLang)}">🔊</button>
-            <button type="button" class="btn btn-ghost" data-wb-edit="${escapeHtml(e.id)}">${escapeHtml(t(zh, "edit"))}</button>
-            <button type="button" class="btn btn-ghost" data-wb-del="${escapeHtml(e.id)}">${escapeHtml(t(zh, "delete"))}</button>
+            <button type="button" class="btn btn-ghost btn-icon" data-wb-speak="${escapeHtml(e.word)}" data-wb-lang="${escapeHtml(e.sourceLang)}" title="${escapeHtml(t(zh, "speak"))}" aria-label="${escapeHtml(t(zh, "speak"))}">${ICONS.speaker}</button>
+            <button type="button" class="btn btn-ghost btn-icon" data-wb-edit="${escapeHtml(e.id)}" title="${escapeHtml(t(zh, "edit"))}" aria-label="${escapeHtml(t(zh, "edit"))}">${ICONS.edit}</button>
+            <button type="button" class="btn btn-ghost btn-icon" data-wb-del="${escapeHtml(e.id)}" title="${escapeHtml(t(zh, "delete"))}" aria-label="${escapeHtml(t(zh, "delete"))}">${ICONS.trash}</button>
           </div>
         </div>
         <div class="wb-translation">${escapeHtml(e.translation)}</div>
         ${noteHtml}
-        <div class="chip-list">${masteredPill}${tagsHtml}</div>
+        ${masteredPill || tagsHtml ? `<div class="chip-list">${masteredPill}${tagsHtml}</div>` : ""}
         ${editForm}
       </div>`;
     })
@@ -450,25 +664,28 @@ function renderFlashcards() {
 
 function renderEnginesAndHistory() {
   const zh = !!state.config.isZh;
+
+  const historyBadge = $("history-count-badge");
+  if (historyBadge) {
+    historyBadge.textContent = String((state.history || []).length);
+  }
+
   const enginesEl = $("engines-list");
   if (enginesEl) {
     enginesEl.innerHTML = (state.config.engines || [])
       .map((e) => {
         const isActive = e.id === state.config.engine;
-        const badge = e.configured
-          ? `<span class="pill pill-ok">${escapeHtml(t(zh, "ready"))}</span>`
-          : `<span class="pill pill-warn">${escapeHtml(t(zh, "setupNeeded"))}</span>`;
-        return `<div class="engine-card">
-          <div class="engine-head">
-            <div>
-              <strong>${escapeHtml(e.name)}</strong>
-              <span class="muted-meta">${escapeHtml(e.note)}</span>
+        const statusTitle = e.configured ? t(zh, "ready") : t(zh, "setupNeeded");
+        return `<div class="engine-row">
+          <div class="engine-info">
+            <div class="engine-name-row">
+              <span class="status-dot ${e.configured ? "ok" : "warn"}" title="${escapeHtml(statusTitle)}"></span>
+              <span class="engine-name">${escapeHtml(e.name)}</span>
+              <span class="pill ${e.configured ? "pill-ok" : "pill-warn"}">${escapeHtml(statusTitle)}</span>
             </div>
-            <div class="toolbar-right">
-              ${badge}
-              <button type="button" class="btn ${isActive ? "btn-primary" : "btn-subtle"}" data-use-engine="${escapeHtml(e.id)}" ${isActive ? "disabled" : ""}>${escapeHtml(isActive ? t(zh, "activeEngine") : t(zh, "useEngine"))}</button>
-            </div>
+            <div class="engine-note">${escapeHtml(e.note)}</div>
           </div>
+          <button type="button" class="btn btn-compact ${isActive ? "btn-primary" : "btn-subtle"}" data-use-engine="${escapeHtml(e.id)}" ${isActive ? "disabled" : ""}>${escapeHtml(isActive ? t(zh, "activeEngine") : t(zh, "useEngine"))}</button>
         </div>`;
       })
       .join("");
@@ -506,8 +723,8 @@ function renderEnginesAndHistory() {
             <div class="toolbar-right">
               <span class="pill">${escapeHtml(h.engine)} · ${escapeHtml(h.sourceLang)}→${escapeHtml(h.targetLang)}</span>
               <span class="muted-meta">${escapeHtml(formatRelativeTime(h.timestampMs, now, zh))}</span>
-              <button type="button" class="btn btn-ghost" data-hist-star="${escapeHtml(h.id)}" title="${escapeHtml(t(zh, "starFromHistory"))}">${starred ? "★" : "☆"}</button>
-              <button type="button" class="btn btn-ghost" data-hist-del="${escapeHtml(h.id)}" title="Delete">✕</button>
+              <button type="button" class="btn btn-ghost btn-icon ${starred ? "is-starred" : ""}" data-hist-star="${escapeHtml(h.id)}" title="${escapeHtml(t(zh, "starFromHistory"))}" aria-label="${escapeHtml(t(zh, "starFromHistory"))}">${starred ? ICONS.starFilled : ICONS.star}</button>
+              <button type="button" class="btn btn-ghost btn-icon" data-hist-del="${escapeHtml(h.id)}" title="${escapeHtml(t(zh, "delete"))}" aria-label="${escapeHtml(t(zh, "delete"))}">${ICONS.close}</button>
             </div>
           </div>
           <div class="wb-translation">${escapeHtml(h.translation)}</div>
@@ -567,6 +784,7 @@ function triggerTranslate(textOverride) {
   if (textOverride !== undefined && input) {
     input.value = text;
     updateSplitPreview();
+    syncInputAutoHeight();
   }
   const btn = $("btn-translate");
   if (btn) {
@@ -582,10 +800,22 @@ function triggerTranslate(textOverride) {
   });
 }
 
+function showDocOutput() {
+  if ($("doc-empty")) $("doc-empty").hidden = true;
+  if ($("doc-output-card")) $("doc-output-card").hidden = false;
+}
+
+function closeWordBookMenu() {
+  const menu = $("wb-more-menu");
+  if (menu) menu.open = false;
+}
+
 function setupEvents() {
   const player = $("tts-player");
   player?.addEventListener("ended", stopAudio);
   player?.addEventListener("error", stopAudio);
+
+  setupSplitter();
 
   for (const btn of document.querySelectorAll(".tab-btn")) {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
@@ -603,16 +833,19 @@ function setupEvents() {
   $("btn-swap-langs")?.addEventListener("click", () => send("swap-languages"));
   $("auto-split-checkbox")?.addEventListener("change", (e) => {
     state.config.autoSplitWords = e.target.checked;
+    syncTogglePill("auto-split-checkbox");
     updateSplitPreview();
     send("toggle-auto-split", { enabled: e.target.checked });
   });
   $("instant-translate-checkbox")?.addEventListener("change", (e) => {
     state.config.instantTranslation = e.target.checked;
+    syncTogglePill("instant-translate-checkbox");
     send("toggle-instant", { enabled: e.target.checked });
   });
 
   $("source-input")?.addEventListener("input", () => {
     updateSplitPreview();
+    syncInputAutoHeight();
     if (state.instantTimer) clearTimeout(state.instantTimer);
     if (!state.config.instantTranslation) return;
     const raw = ($("source-input")?.value || "").trim();
@@ -628,9 +861,11 @@ function setupEvents() {
       triggerTranslate();
     }
   });
+
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       stopAudio();
+      closeWordBookMenu();
       if (state.flashcards.active) {
         state.flashcards.active = false;
         renderFlashcards();
@@ -638,10 +873,26 @@ function setupEvents() {
     }
   });
 
+  document.addEventListener("click", (e) => {
+    const menu = $("wb-more-menu");
+    if (menu?.open && !menu.contains(e.target)) {
+      menu.open = false;
+    }
+  });
+
+  $("btn-mode-result")?.addEventListener("click", () => setResultMode("single"));
+  $("btn-mode-compare")?.addEventListener("click", () => {
+    setResultMode("compare");
+    renderCompareResults();
+  });
+
   $("btn-translate")?.addEventListener("click", () => triggerTranslate());
   $("btn-compare-engines")?.addEventListener("click", () => {
     const text = ($("source-input")?.value || "").trim();
     if (!text) return;
+    state.compareLoading = true;
+    setResultMode("compare");
+    renderCompareResults();
     send("compare-engines", {
       text,
       sourceLang: $("source-lang-select")?.value || state.config.sourceLanguage,
@@ -649,9 +900,13 @@ function setupEvents() {
       splitWords: !!$("auto-split-checkbox")?.checked,
     });
   });
-  $("btn-compare-close")?.addEventListener("click", () => {
-    $("compare-card").hidden = true;
+
+  $("compare-list")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-compare-copy]");
+    if (!btn) return;
+    copyText(btn.dataset.compareCopy);
   });
+
   $("btn-grab-selection")?.addEventListener("click", () => {
     send("grab-selection", { translate: true });
   });
@@ -663,6 +918,7 @@ function setupEvents() {
           if ($("source-input")) {
             $("source-input").value = clip;
             updateSplitPreview();
+            syncInputAutoHeight();
           }
           send("translate-clipboard", { text: clip });
           return;
@@ -674,6 +930,7 @@ function setupEvents() {
   $("btn-clear-input")?.addEventListener("click", () => {
     if ($("source-input")) $("source-input").value = "";
     updateSplitPreview();
+    syncInputAutoHeight();
   });
   $("btn-speak-source")?.addEventListener("click", (e) => {
     const text = ($("source-input")?.value || "").trim();
@@ -755,15 +1012,25 @@ function setupEvents() {
       send("tts", { text: state.wordOfTheDay.word, lang: state.wordOfTheDay.sourceLang });
     }
   });
+  $("btn-wotd-toggle")?.addEventListener("click", () => {
+    state.wotdCollapsed = !state.wotdCollapsed;
+    renderWordOfTheDay();
+  });
 
   $("wb-search")?.addEventListener("input", renderWordBook);
   $("wb-tag-filter")?.addEventListener("change", renderWordBook);
   $("wb-status-filter")?.addEventListener("change", renderWordBook);
   $("wb-sort")?.addEventListener("change", renderWordBook);
 
+  $("wb-more-menu")?.addEventListener("click", (e) => {
+    if (e.target.closest(".menu-item")) {
+      closeWordBookMenu();
+    }
+  });
+
   $("btn-wb-add-toggle")?.addEventListener("click", () => {
     const box = $("wb-add-form");
-    box.hidden = !box.hidden;
+    if (box) box.hidden = !box.hidden;
   });
   $("btn-wb-add-cancel")?.addEventListener("click", () => {
     $("wb-add-form").hidden = true;
@@ -789,7 +1056,7 @@ function setupEvents() {
 
   $("btn-wb-tags-toggle")?.addEventListener("click", () => {
     const panel = $("wb-tags-panel");
-    panel.hidden = !panel.hidden;
+    if (panel) panel.hidden = !panel.hidden;
   });
   $("btn-wb-tags-close")?.addEventListener("click", () => {
     $("wb-tags-panel").hidden = true;
@@ -845,6 +1112,13 @@ function setupEvents() {
     }
   });
 
+  $("wb-list")?.addEventListener("change", (e) => {
+    const cb = e.target.closest(".wb-edit-mastered");
+    if (cb) {
+      cb.closest(".toggle-pill")?.classList.toggle("is-checked", !!cb.checked);
+    }
+  });
+
   $("btn-wb-export-csv")?.addEventListener("click", () => send("wordbook-export", { format: "csv" }));
   $("btn-wb-export-tsv")?.addEventListener("click", () => send("wordbook-export", { format: "tsv" }));
   $("btn-wb-export-json")?.addEventListener("click", () => send("wordbook-export", { format: "json" }));
@@ -897,8 +1171,18 @@ function setupEvents() {
   $("btn-fc-mastered")?.addEventListener("click", () => advanceFlashcard(true));
 
   // Document tab
+  $("btn-doc-toggle-controls")?.addEventListener("click", () => {
+    state.docControlsCollapsed = !state.docControlsCollapsed;
+    const body = $("doc-controls-body");
+    if (body) body.hidden = state.docControlsCollapsed;
+    const btn = $("btn-doc-toggle-controls");
+    if (btn) {
+      btn.textContent = t(state.config.isZh, state.docControlsCollapsed ? "docExpandControls" : "docFoldControls");
+    }
+  });
   $("doc-bilingual-checkbox")?.addEventListener("change", (e) => {
     state.config.docBilingualMode = e.target.checked;
+    syncTogglePill("doc-bilingual-checkbox");
     send("set-doc-bilingual", { enabled: e.target.checked });
   });
   $("btn-doc-caret")?.addEventListener("click", () => send("doc-translate-selection"));
@@ -1002,6 +1286,7 @@ window.openidea?.onMessage(async (raw) => {
       applyLocale();
       renderSelectOptions();
       updateSplitPreview();
+      syncInputAutoHeight();
       renderResult();
       renderWordBook();
       renderEnginesAndHistory();
@@ -1025,11 +1310,13 @@ window.openidea?.onMessage(async (raw) => {
       state.lastResult = msg.result;
       state.lastCandidates = msg.candidates || [];
       state.inWordbook = !!msg.inWordbook;
+      state.resultMode = "single";
       if (Array.isArray(msg.history)) state.history = msg.history;
       if (typeof msg.cacheCount === "number") state.cacheCount = msg.cacheCount;
       if ($("source-input") && msg.result?.originalText) {
         $("source-input").value = msg.result.originalText;
         updateSplitPreview();
+        syncInputAutoHeight();
       }
       renderResult();
       renderEnginesAndHistory();
@@ -1037,30 +1324,10 @@ window.openidea?.onMessage(async (raw) => {
     }
 
     case "compare-results": {
-      const card = $("compare-card");
-      const list = $("compare-list");
-      const zh = !!state.config.isZh;
-      if (!card || !list) break;
-      card.hidden = false;
-      list.innerHTML = (msg.results || [])
-        .map((row) =>
-          row.ok
-            ? `<div class="compare-row">
-                <div class="compare-head">
-                  <strong>${escapeHtml(row.name)}</strong>
-                  <span class="pill pill-muted">${escapeHtml(formatLatency(row.latencyMs, row.fromCache, t(zh, "cachedBadge")))}</span>
-                </div>
-                <div class="wb-translation">${escapeHtml(row.translation)}</div>
-              </div>`
-            : `<div class="compare-row">
-                <div class="compare-head">
-                  <strong>${escapeHtml(row.name)}</strong>
-                  <span class="pill pill-warn">ERR</span>
-                </div>
-                <div class="muted-meta">${escapeHtml(row.error)}</div>
-              </div>`
-        )
-        .join("");
+      state.compareLoading = false;
+      state.compareResults = msg.results || [];
+      setResultMode("compare");
+      renderCompareResults();
       break;
     }
 
@@ -1068,6 +1335,7 @@ window.openidea?.onMessage(async (raw) => {
       if ($("source-input") && msg.text) {
         $("source-input").value = msg.text;
         updateSplitPreview();
+        syncInputAutoHeight();
       }
       break;
 
@@ -1121,7 +1389,7 @@ window.openidea?.onMessage(async (raw) => {
       break;
 
     case "doc-comment-result":
-      $("doc-output-card").hidden = false;
+      showDocOutput();
       if ($("doc-output-flags")) $("doc-output-flags").hidden = true;
       $("doc-output-title").textContent = `${msg.sourceLang} → ${msg.targetLang} (${msg.engine})`;
       $("doc-output-list").innerHTML = `<div class="doc-item">
@@ -1131,7 +1399,7 @@ window.openidea?.onMessage(async (raw) => {
       break;
 
     case "doc-comments-list":
-      $("doc-output-card").hidden = false;
+      showDocOutput();
       if ($("doc-output-flags")) $("doc-output-flags").hidden = true;
       $("doc-output-title").textContent = `${(msg.items || []).length} comment(s)`;
       $("doc-output-list").innerHTML = (msg.items || [])
@@ -1153,7 +1421,7 @@ window.openidea?.onMessage(async (raw) => {
         translation: msg.translation,
       };
       $("btn-doc-diff").disabled = false;
-      $("doc-output-card").hidden = false;
+      showDocOutput();
       $("doc-output-title").textContent = `${msg.fileName} (${msg.sourceLang} → ${msg.targetLang})`;
       const flags = [];
       if (msg.bilingual) flags.push(t(zh, "bilingualBadge"));
@@ -1192,10 +1460,14 @@ window.openidea?.onMessage(async (raw) => {
 
     case "error": {
       stopAudio();
+      state.compareLoading = false;
       const btn = $("btn-translate");
       if (btn) {
         btn.disabled = false;
         btn.textContent = t(state.config.isZh, "translateBtn");
+      }
+      if (state.resultMode === "compare") {
+        renderCompareResults();
       }
       showToast(msg.message || "Error");
       break;
@@ -1204,4 +1476,5 @@ window.openidea?.onMessage(async (raw) => {
 });
 
 setupEvents();
+syncInputAutoHeight();
 send("ready");
