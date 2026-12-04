@@ -843,6 +843,69 @@ pub fn render_openai_prompt_template(
     (None, trimmed.to_owned())
 }
 
+pub fn parse_openai_sse_delta(data: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(data.trim()).ok()?;
+    let piece = v
+        .get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c0| c0.get("delta"))
+        .and_then(|d| d.get("content"))
+        .and_then(Value::as_str)?;
+    if piece.is_empty() {
+        None
+    } else {
+        Some(piece.to_owned())
+    }
+}
+
+fn try_openai_stream(
+    url: &str,
+    has_secret: bool,
+    model: &str,
+    temperature: f64,
+    messages: &[Value],
+) -> Result<Option<String>, Error> {
+    let payload = json!({
+        "model": model,
+        "temperature": temperature,
+        "messages": messages,
+        "stream": true
+    });
+    let mut req = HttpRequest::post(url, payload.to_string())
+        .header("Content-Type", "application/json")
+        .header("Accept", "text/event-stream");
+    if has_secret {
+        req = req.header("Authorization", "Bearer {{secret:openai-api-key}}");
+    }
+    req.timeout_ms = Some(30_000);
+
+    let stream = match host::fetch_stream(&req) {
+        Ok(s) => s,
+        Err(err @ Error::Denied(_)) => return Err(err),
+        Err(_) => return Ok(None),
+    };
+    let mut events = stream.events();
+    let mut assembled = String::new();
+    while let Some(ev) = events.next(15_000).unwrap_or(None) {
+        let data = ev.data.trim();
+        if data == "[DONE]" {
+            break;
+        }
+        if let Some(delta) = parse_openai_sse_delta(data) {
+            assembled.push_str(&delta);
+            let msg = json!({ "op": "translation-delta", "delta": delta }).to_string();
+            let _ = host::post_view_message("translation", &msg);
+            let _ = host::post_view_message("translation-popup", &msg);
+        }
+    }
+    let trimmed = assembled.trim().to_owned();
+    if trimmed.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(trimmed))
+    }
+}
+
 fn translate_openai(
     text: &str,
     source_lang: &str,
@@ -928,6 +991,23 @@ fn translate_openai(
             false,
         )
     };
+
+    if !is_short_phrase
+        && let Some(streamed) = try_openai_stream(
+            &url,
+            has_secret,
+            &cfg.openai_model,
+            cfg.openai_temperature,
+            &messages,
+        )?
+    {
+        return Ok(TranslationResult {
+            translation: strip_markdown_code_fence(&streamed),
+            source_lang: source_lang.to_owned(),
+            target_lang: target_lang.to_owned(),
+            ..TranslationResult::default()
+        });
+    }
 
     let payload = json!({
         "model": cfg.openai_model,

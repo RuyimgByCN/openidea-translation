@@ -153,6 +153,7 @@ pub struct TranslationConfig {
     pub ignore_regexp: String,
     pub show_hover_translation: bool,
     pub show_doc_annotations: bool,
+    pub inline_annotation_color: String,
     pub preferred_naming_style: String,
     pub cache_enabled: bool,
     pub cache_ttl_hours: u64,
@@ -361,6 +362,8 @@ impl TranslationConfig {
         let show_hover_translation = host::setting_bool("showHoverTranslation").unwrap_or(true);
         let show_doc_annotations = storage_bool(OVERRIDE_INLINE_DOC)
             .unwrap_or_else(|| host::setting_bool("showDocAnnotations").unwrap_or(true));
+        let inline_annotation_color =
+            setting_string_nonempty("inlineAnnotationColor", "#6A9955");
         let preferred_naming_style = setting_enum(
             "preferredNamingStyle",
             &[
@@ -515,6 +518,7 @@ impl TranslationConfig {
             ignore_regexp,
             show_hover_translation,
             show_doc_annotations,
+            inline_annotation_color,
             preferred_naming_style,
             cache_enabled,
             cache_ttl_hours,

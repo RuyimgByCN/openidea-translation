@@ -13,6 +13,11 @@
       "title": "English accent",
       "description": "Preferred English pronunciation accent for Edge, Azure, Youdao, and Google TTS.",
       "enum": ["us", "uk"],
+      "enumOptions": [
+        { "value": "us", "label": "US English" },
+        { "value": "uk", "label": "UK English" }
+      ],
+      "presentation": "segmented",
       "default": "us",
       "group": "Text-to-Speech"
     },
@@ -56,6 +61,7 @@
       "title": "OpenAI TTS base URL (optional)",
       "description": "Optional base URL before /audio/speech. Leave empty to reuse openaiBaseUrl; configure optional openai-tts-api-key secret if using a different provider.",
       "default": "",
+      "when": { "key": "ttsEngine", "equals": "openai" },
       "group": "OpenAI TTS"
     },
     "openaiTtsModel": {
@@ -63,7 +69,9 @@
       "title": "OpenAI TTS model",
       "description": "Model used when TTS engine is set to openai.",
       "enum": ["gpt-4o-mini-tts", "tts-1", "tts-1-hd"],
+      "presentation": "segmented",
       "default": "gpt-4o-mini-tts",
+      "when": { "key": "ttsEngine", "equals": "openai" },
       "group": "OpenAI TTS"
     },
     "openaiTtsVoice": {
@@ -75,6 +83,7 @@
         "marin", "cedar", "nova", "onyx", "sage", "shimmer", "verse"
       ],
       "default": "alloy",
+      "when": { "key": "ttsEngine", "equals": "openai" },
       "group": "OpenAI TTS"
     },
     "openaiTtsInstructions": {
@@ -83,6 +92,7 @@
       "description": "Optional natural-language speaking style instructions (supported by gpt-4o-mini-tts).",
       "multiline": true,
       "default": "",
+      "when": { "key": "ttsEngine", "equals": "openai" },
       "group": "OpenAI TTS"
     },
     "ttsSpeed": {
@@ -90,6 +100,10 @@
       "title": "Playback speed",
       "description": "Playback rate multiplier (0.5 to 2.0).",
       "default": 1.0,
+      "minimum": 0.5,
+      "maximum": 2.0,
+      "step": 0.1,
+      "presentation": "slider",
       "group": "Text-to-Speech"
     },
     "ttsAutoPlay": {

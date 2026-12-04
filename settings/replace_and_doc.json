@@ -40,6 +40,7 @@
       "title": "Fold original blocks in Markdown output",
       "description": "Wrap original paragraphs inside collapsible <details> blocks when generating bilingual Markdown output.",
       "default": false,
+      "when": { "key": "docBilingualMode", "equals": true },
       "group": "Document & Comment Translation"
     },
     "openDocPreviewTab": {

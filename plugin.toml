@@ -1,22 +1,29 @@
 id = "ruyimg.translation"
 name = "Translation"
-version = "0.1.2"
+version = "0.2.0"
 description = "YiiGuxing TranslationPlugin for OpenIDEA: 7 translation engines with Multi-Engine Compare, Google spell check & Velocity OpenAI prompts, 6 TTS backends (Edge, Azure, Youdao, Google, OpenAI, Browser), multi-cursor Translate & Replace with naming styles & keepFormat, inline comment/doc & .ipynb translation with tag protection, Word Book with 7 export/import formats, Tag Manager & Word of the Day (22 commands, 4 settings pages, zero high-risk permissions)."
+description-file = "DESCRIPTION.md"
 authors = ["ruyimg"]
 homepage = "https://github.com/RuyimgByCN/openidea-translation"
 license = "Apache-2.0"
-change-notes = "0.1.2 — Redesign side-panel WebView top-bottom layout across 5 tabs (Translate, Word Book, Document, History, Engines): single-row header reserving corner inset with inline engine selector, full-width underline tab bar, draggable vertical split pane with auto-sizing input and independent result scrolling, Translate/Compare mode switching with star moved to result header, Word Book export overflow menu & collapsible Word of the Day, collapsible Document action bar, dedicated History tab, compact Engines list, and inline SVG icons. 0.1.1 — Fix stale document preview Apply (rejects replacing source files edited after preview creation); parse RFC-4180 CSV records across quoted multiline fields, CRLF, and escaped quotes in Word Book import; streamline editor context menu to Translate & Replace with Translation with icons and update Edge translation endpoint. 0.1.0 — full-parity release: 7 translation engines + Multi-Engine Compare, Google spell check (&dt=at/&dt=qca), Velocity-style OpenAI prompts, 6 TTS backends (Edge WS/Azure/Youdao/Chunked Google/OpenAI/Browser), multi-cursor Translate & Replace (autoReplace/keepFormat/stripArticles), inline tag protection + bilingual & .ipynb doc translation, Word Book (7 export/import formats, flashcards, Tag Manager, Word of the Day), 22 commands, 4 settings pages, EN/ZH UI."
+change-notes = "0.2.0 — Upgraded to OpenIDEA API 1.21: floating translation popup overlay, Quick Translate & Word of the Day dialogs, OpenAI SSE streaming translation, HoverActions doc-comment translate, styled inline comment annotations with custom color, Run Anything (tr), conditional/slider/segmented/color settings, Setup Needed settings shortcut, and native file picker import."
+change-notes-file = "CHANGELOG.md"
 categories = ["tools", "ai"]
-engines.openidea = "^1.14"
+engines.openidea = "^1.21"
 wasm = "dist/plugin.wasm"
 icon = "icons/icon.svg"
 icon-dark = "icons/icon_dark.svg"
 activation = [
   "on-view:translation",
+  "on-view:translation-popup",
+  "on-view:quick-translate",
+  "on-view:word-of-the-day",
   "on-command:*",
+  "on-event:caret-moved",
   "on-event:settings-changed",
   "on-event:content-tab-action",
   "on-event:websocket-ready",
+  "on-event:project-closed",
   "on-startup-finished",
 ]
 
@@ -46,8 +53,41 @@ optional = [
   "net:mt.cn-hangzhou.aliyuncs.com",
   "net:speech.platform.bing.com",
   "net:*.tts.speech.microsoft.com",
+  "net:setting:openaiBaseUrl",
+  "net:setting:deeplCustomUrl",
+  "net:setting:microsoftCustomEndpoint",
+  "net:setting:openaiTtsBaseUrl",
   "net:ask",
 ]
+
+[capabilities.reasons]
+"editor.read" = "Read the selected text, identifier under caret, or document comments for translation"
+"editor.write" = "Replace identifiers with translated naming candidates or insert translated documentation"
+"clipboard" = "Copy translated results or pronounce/translate clipboard contents"
+"storage" = "Persist local translation cache, history, and Word Book entries"
+"events" = "React to caret movement, settings changes, Edge TTS WebSockets, ContentTab actions, and project close"
+"net:translate.googleapis.com" = "Query Google Translate free web translation and dictionary endpoints"
+"net:edge.microsoft.com" = "Authenticate with Microsoft Edge tokenless translator"
+"net:dict.youdao.com" = "Fetch Youdao dictionary phonetics and TTS audio"
+"project.read" = "Read files when translating project documents or Word Book imports"
+"clipboard.read" = "Read clipboard text for Translate Clipboard"
+"secrets" = "Store and inject API keys for OpenAI, DeepL, Azure Translator, Google Cloud, and Azure Speech"
+"net:api.openai.com" = "Call OpenAI Chat Completions and Audio Speech endpoints"
+"net:api-free.deepl.com" = "Translate text and documents with DeepL API Free"
+"net:api.deepl.com" = "Translate text and documents with DeepL API Pro"
+"net:api.cognitive.microsofttranslator.com" = "Translate text via Microsoft Edge / Azure Translator API"
+"net:translation.googleapis.com" = "Translate via official Google Cloud Translation v2"
+"net:openapi.youdao.com" = "Call signed Youdao Zhiyun Translation API"
+"net:fanyi-api.baidu.com" = "Call signed Baidu Fanyi API"
+"net:mt.aliyuncs.com" = "Call signed Alibaba Cloud Machine Translation"
+"net:mt.cn-hangzhou.aliyuncs.com" = "Call regional Alibaba Cloud Machine Translation endpoint"
+"net:speech.platform.bing.com" = "Stream Edge Neural Speech WebSocket TTS"
+"net:*.tts.speech.microsoft.com" = "Synthesize speech with Azure Cognitive Services Neural TTS"
+"net:setting:openaiBaseUrl" = "Connect to the configured OpenAI-compatible base URL (openaiBaseUrl)"
+"net:setting:deeplCustomUrl" = "Connect to the configured DeepL custom endpoint URL (deeplCustomUrl)"
+"net:setting:microsoftCustomEndpoint" = "Connect to the configured Microsoft custom endpoint (microsoftCustomEndpoint)"
+"net:setting:openaiTtsBaseUrl" = "Connect to the configured OpenAI TTS base URL (openaiTtsBaseUrl)"
+"net:ask" = "Connect to user-configured custom Google or third-party translation endpoints on approval"
 
 [[contributes.secrets]]
 name = "openai-api-key"
@@ -88,8 +128,35 @@ secondary = true
 web = "web/index.html"
 header = "none"
 
+[[contributes.overlays]]
+id = "translation-popup"
+web = "web/popup.html"
+width = 460
+height = 240
+anchor = "bottom-right"
+interactive = true
+when = "plugin.ruyimg.translation.popupVisible"
+
+[[contributes.dialogs]]
+id = "quick-translate"
+title = "Quick Translate"
+web = "web/index.html"
+width = 680
+height = 520
+
+[[contributes.dialogs]]
+id = "word-of-the-day"
+title = "Word of the Day"
+web = "web/index.html"
+width = 560
+height = 420
+
+[[contributes.runAnything]]
+prefix = "tr"
+title = "Translate text, open Quick Translate, or switch translation engine"
+
 [[contributes.providers]]
-kinds = ["hover", "code-actions"]
+kinds = ["hover", "code-actions", "hover-actions"]
 languages = ["*"]
 
 [[contributes.searchCategories]]
@@ -98,7 +165,8 @@ title = "Translation Word Book"
 
 [[contributes.statusBar]]
 id = "translation"
-text = "Translate"
+icon = "icons/icon.svg"
+iconDark = "icons/icon_dark.svg"
 tooltip = "Translation — Click for engine & language menu"
 command = "open-panel"
 align = "right"
@@ -264,6 +332,31 @@ id = "word-of-the-day"
 title = "Translation: Word of the Day"
 category = "Translation"
 
+[[contributes.commands]]
+id = "dismiss-popup"
+title = "Translation: Dismiss Translation Popup"
+category = "Translation"
+
+[[contributes.commands]]
+id = "open-quick-translate"
+title = "Translation: Open Quick Translate Dialog"
+category = "Translation"
+
+[[contributes.commands]]
+id = "open-word-of-the-day"
+title = "Translation: Open Word of the Day Dialog"
+category = "Translation"
+
+[[contributes.commands]]
+id = "open-settings"
+title = "Translation: Open Settings"
+category = "Translation"
+
+[[contributes.commands]]
+id = "open-permissions"
+title = "Translation: Manage Permissions"
+category = "Translation"
+
 # --- Menus ---
 
 [[contributes.menus]]
@@ -327,3 +420,8 @@ mac = "Ctrl+Meta+I"
 command = "quick-translate"
 key = "Alt+Shift+Y"
 mac = "Meta+Alt+Y"
+
+[[contributes.keymaps]]
+command = "dismiss-popup"
+key = "Escape"
+when = "plugin.ruyimg.translation.popupVisible"

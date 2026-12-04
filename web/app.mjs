@@ -1283,6 +1283,8 @@ window.openidea?.onMessage(async (raw) => {
         }
       }
       if (msg.wordOfTheDay) state.wordOfTheDay = msg.wordOfTheDay;
+      if (msg.view === "word-of-the-day") switchTab("wordbook");
+      else if (msg.view === "quick-translate") switchTab("translate");
       applyLocale();
       renderSelectOptions();
       updateSplitPreview();
@@ -1290,6 +1292,12 @@ window.openidea?.onMessage(async (raw) => {
       renderResult();
       renderWordBook();
       renderEnginesAndHistory();
+      break;
+
+    case "translation-delta":
+      if (typeof msg.delta === "string" && $("res-primary")) {
+        $("res-primary").textContent = `${$("res-primary").textContent || ""}${msg.delta}`;
+      }
       break;
 
     case "config":

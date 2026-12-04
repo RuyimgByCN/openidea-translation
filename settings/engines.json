@@ -19,6 +19,10 @@
       "title": "Temperature",
       "description": "Sampling temperature (0.0 to 2.0).",
       "default": 0.2,
+      "minimum": 0.0,
+      "maximum": 2.0,
+      "step": 0.1,
+      "presentation": "slider",
       "group": "OpenAI / Compatible LLM"
     },
     "openaiStructuredDict": {
@@ -57,6 +61,12 @@
       "title": "DeepL API tier",
       "description": "DeepL endpoint tier. Store your DeepL Auth Key in Settings -> Plugins -> Secrets (deepl-api-key).",
       "enum": ["free", "pro", "custom"],
+      "enumOptions": [
+        { "value": "free", "label": "API Free" },
+        { "value": "pro", "label": "API Pro" },
+        { "value": "custom", "label": "Custom URL" }
+      ],
+      "presentation": "segmented",
       "default": "free",
       "group": "DeepL"
     },
@@ -65,6 +75,7 @@
       "title": "DeepL custom endpoint URL",
       "description": "Full /v2/translate URL used only when DeepL API tier is set to custom.",
       "default": "",
+      "when": { "key": "deeplTier", "equals": "custom" },
       "group": "DeepL"
     },
     "deeplFormality": {
@@ -80,6 +91,11 @@
       "title": "Microsoft Translator mode",
       "description": "edge-free uses Microsoft Edge's tokenless translation endpoint (no key required); azure uses your official Azure Cognitive Services secret (microsoft-api-key).",
       "enum": ["edge-free", "azure"],
+      "enumOptions": [
+        { "value": "edge-free", "label": "Edge (Tokenless)" },
+        { "value": "azure", "label": "Azure Cognitive" }
+      ],
+      "presentation": "segmented",
       "default": "edge-free",
       "group": "Microsoft Translator"
     },
@@ -88,6 +104,7 @@
       "title": "Azure Translator region",
       "description": "Optional Ocp-Apim-Subscription-Region header for multi-service Azure resources (leave global if unsure).",
       "default": "global",
+      "when": { "key": "microsoftMode", "equals": "azure" },
       "group": "Microsoft Translator"
     },
     "microsoftCustomEndpoint": {
@@ -102,6 +119,11 @@
       "title": "Google Translate mode",
       "description": "free uses translate.googleapis.com with rich dictionary entries; cloud-api uses Google Cloud Translation v2 with google-api-key secret.",
       "enum": ["free", "cloud-api"],
+      "enumOptions": [
+        { "value": "free", "label": "Free Web API" },
+        { "value": "cloud-api", "label": "Google Cloud v2" }
+      ],
+      "presentation": "segmented",
       "default": "free",
       "group": "Google Translate"
     },

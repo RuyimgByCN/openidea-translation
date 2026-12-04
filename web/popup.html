@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Translation Popup</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body {
+        margin: 0;
+        padding: 10px 12px;
+        font-family: var(--openidea-font-sans, -apple-system, BlinkMacSystemFont, sans-serif);
+        font-size: 13px;
+        background: var(--openidea-bg-elevated, #1e1e1e);
+        color: var(--openidea-fg, #d4d4d4);
+        border: 1px solid var(--openidea-border, #3c3c3c);
+        border-radius: 8px;
+        box-sizing: border-box;
+      }
+      .hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+      .meta { font-size: 11px; opacity: 0.72; }
+      .acts { display: flex; gap: 4px; }
+      button {
+        border: 1px solid var(--openidea-border, #3c3c3c);
+        background: transparent;
+        color: inherit;
+        border-radius: 4px;
+        padding: 2px 7px;
+        font-size: 11px;
+        cursor: pointer;
+      }
+      button:hover { background: var(--openidea-hover-bg, rgba(128,128,128,0.18)); }
+      .src { font-size: 12px; opacity: 0.8; margin-bottom: 6px; white-space: pre-wrap; max-height: 52px; overflow: hidden; text-overflow: ellipsis; }
+      .tgt { font-size: 14px; font-weight: 500; line-height: 1.45; white-space: pre-wrap; max-height: 120px; overflow-y: auto; }
+    </style>
+  </head>
+  <body>
+    <div class="hdr">
+      <span id="popup-meta" class="meta">Translation</span>
+      <div class="acts">
+        <button id="btn-copy" type="button">Copy</button>
+        <button id="btn-panel" type="button">Panel</button>
+        <button id="btn-close" type="button" title="Escape">✕</button>
+      </div>
+    </div>
+    <div id="popup-src" class="src"></div>
+    <div id="popup-tgt" class="tgt"></div>
+    <script type="module" src="./popup.mjs"></script>
+  </body>
+</html>
