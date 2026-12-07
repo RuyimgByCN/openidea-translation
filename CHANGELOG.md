@@ -1,3 +1,8 @@
+## 0.2.1 (OpenIDEA v0.1.58 / API 1.21)
+
+- Built against OpenIDEA `v0.1.58` (`engines.openidea = "^1.21"`).
+- Upgraded inline doc/comment annotations (`toggle-doc-annotations`) to `host::set_actionable_decorations` with interactive hover-card action buttons (**Open Panel**, **Translate Doc**, **Hide Annotations**).
+
 ## 0.2.0 (OpenIDEA API 1.21)
 
 - Upgraded manifest and SDK to OpenIDEA API 1.21 (`engines.openidea = "^1.21"`).

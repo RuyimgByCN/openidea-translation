@@ -29,11 +29,11 @@ use openidea_plugin::providers::{CodeAction, Document as ProviderDocument, Provi
 use openidea_plugin::search::{SearchItem, SearchPage, SearchProvider, SearchTarget};
 use openidea_plugin::views::{View, ViewEvent, Viewport, Views};
 use openidea_plugin::{
-    ContentAction, ContentDiff, ContentTab, ContentTabAction, ContentTabReply, Context,
-    DecorationColors, Error, Event, EventKind, FileDialog, FileFilter, Invocation, LogLevel,
-    NotificationAction, NotificationLevel, PickItem, Plugin, Position, Range, RunAnything,
-    RunAnythingItem, StatusItem, StatusMenuEntry, StyledDecoration, TextEdit, TextEditor, host,
-    register_plugin,
+    ActionableDecoration, CardAction, ContentAction, ContentDiff, ContentTab, ContentTabAction,
+    ContentTabReply, Context, DecorationColors, Error, Event, EventKind, FileDialog, FileFilter,
+    Invocation, LogLevel, NotificationAction, NotificationLevel, PickItem, Plugin, Position,
+    Range, RunAnything, RunAnythingItem, StatusItem, StatusMenuEntry, TextEdit, TextEditor,
+    host, register_plugin,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -825,6 +825,7 @@ impl TranslationPlugin {
         let path = editor.path();
 
         if self.annotated_files.remove(&path) {
+            let _ = host::set_actionable_decorations(&path, DECORATION_SET_COMMENTS, &[]);
             let _ = host::set_styled_decorations(&path, DECORATION_SET_COMMENTS, &[]);
             let _ = host::set_decorations(&path, DECORATION_SET_COMMENTS, &[]);
             let msg = if cfg.is_zh() {
@@ -853,7 +854,8 @@ impl TranslationPlugin {
         let translated = self.translate_comment_blocks(&blocks, cfg)?;
         let fg_color = (!cfg.inline_annotation_color.trim().is_empty())
             .then(|| cfg.inline_annotation_color.trim().to_owned());
-        let decorations: Vec<StyledDecoration> = translated
+        let zh = cfg.is_zh();
+        let decorations: Vec<ActionableDecoration> = translated
             .iter()
             .map(|item| {
                 let single_line = item
@@ -866,7 +868,7 @@ impl TranslationPlugin {
                     .iter()
                     .find(|b| b.start_line == item.start_line)
                     .map_or_else(|| Position::new(item.end_line, 0), |b| b.range.end);
-                StyledDecoration {
+                ActionableDecoration {
                     range: Range::new(end_pos, end_pos),
                     style: "muted".into(),
                     hover: Some(format!(
@@ -884,11 +886,34 @@ impl TranslationPlugin {
                         foreground: Some(fg.clone()),
                         background: None,
                     }),
+                    actions: vec![
+                        CardAction {
+                            icon: None,
+                            label: if zh { "打开面板" } else { "Open Panel" }.into(),
+                            tooltip: None,
+                            command: "open-panel".into(),
+                            argument: None,
+                        },
+                        CardAction {
+                            icon: None,
+                            label: if zh { "详细翻译" } else { "Translate Doc" }.into(),
+                            tooltip: None,
+                            command: "translate-doc".into(),
+                            argument: None,
+                        },
+                        CardAction {
+                            icon: None,
+                            label: if zh { "隐藏标注" } else { "Hide" }.into(),
+                            tooltip: None,
+                            command: "toggle-doc-annotations".into(),
+                            argument: None,
+                        },
+                    ],
                 }
             })
             .collect();
 
-        host::set_styled_decorations(&path, DECORATION_SET_COMMENTS, &decorations)?;
+        host::set_actionable_decorations(&path, DECORATION_SET_COMMENTS, &decorations)?;
         self.annotated_files.insert(path.clone());
         let _ = host::post_view_message(
             VIEW,
@@ -3507,7 +3532,7 @@ mod tests {
 
         let mut plugin = TranslationPlugin::default();
         plugin.run_command("toggle-doc-annotations", &host.invocation(), None).unwrap();
-        let decs = host.styled_decorations();
+        let decs = host.actionable_decorations();
         let items = decs
             .get(&(DECORATION_SET_COMMENTS.into(), "/proj/src/db.rs".into()))
             .unwrap();
@@ -3519,9 +3544,12 @@ mod tests {
             items[0].colors.as_ref().and_then(|c| c.foreground.as_deref()),
             Some("#6a9955")
         );
+        assert!(items[0].actions.iter().any(|a| a.command == "open-panel"));
+        assert!(items[0].actions.iter().any(|a| a.command == "translate-doc"));
+        assert!(items[0].actions.iter().any(|a| a.command == "toggle-doc-annotations"));
 
         plugin.run_command("toggle-doc-annotations", &host.invocation(), None).unwrap();
-        let decs_after = host.styled_decorations();
+        let decs_after = host.actionable_decorations();
         assert!(
             decs_after
                 .get(&(DECORATION_SET_COMMENTS.into(), "/proj/src/db.rs".into()))

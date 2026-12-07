@@ -1,3 +1,8 @@
+## 0.2.1（适配 OpenIDEA v0.1.58 / API 1.21）
+
+- 基于 OpenIDEA `v0.1.58`（`engines.openidea = "^1.21"`）构建。
+- 将行内注释翻译标注升级为 `host::set_actionable_decorations`，在 Markdown 悬停卡片中直接提供「打开面板」「重译文档注释」「隐藏行内标注」交互按钮。
+
 ## 0.2.0（适配 OpenIDEA API 1.21）
 
 - 升级插件清单与 SDK 至 OpenIDEA API 1.21（`engines.openidea = "^1.21"`）。

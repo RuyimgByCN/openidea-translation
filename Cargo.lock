@@ -218,7 +218,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "openidea-plugin"
 version = "0.1.0"
-source = "git+https://github.com/l0ng-ai/openidea?rev=9ad7f91c046eb2243f5bb748ec38f6bea9429a7c#9ad7f91c046eb2243f5bb748ec38f6bea9429a7c"
+source = "git+https://github.com/l0ng-ai/openidea?tag=v0.1.58#df1af844087375e459b6cfb366c10e3e76ee990c"
 dependencies = [
  "serde",
  "serde_json",
@@ -227,7 +227,7 @@ dependencies = [
 
 [[package]]
 name = "openidea-translation"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64",
  "hex",
