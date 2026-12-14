@@ -1,3 +1,10 @@
+## 0.2.2（适配 OpenIDEA v0.1.60 / API 1.23）
+
+- 基于 OpenIDEA `v0.1.60`（`engines.openidea = "^1.23"`）构建。
+- 新增编辑器标签页 `translation-doc-tab`（`open-in-tab`），支持完整面板交互与异步 `window.openidea.tab.get()` 页签路由，并修复文档翻译重复打开页签问题。
+- 为快捷翻译与每日一词弹窗配置 `popup = true`，接入原生 `onFileDrop`（含二进制与大小校验）、`host::pick_at`、`host::message` 连通性测试提示及生词本导入角标刷新。
+- 为内部上下文命令标记 `hidden = true`，并适配 `#9865` 控件主题令牌。
+
 ## 0.2.1（适配 OpenIDEA v0.1.58 / API 1.21）
 
 - 基于 OpenIDEA `v0.1.58`（`engines.openidea = "^1.21"`）构建。

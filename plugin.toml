@@ -1,15 +1,15 @@
 id = "ruyimg.translation"
 name = "Translation"
-version = "0.2.1"
+version = "0.2.2"
 description = "YiiGuxing TranslationPlugin for OpenIDEA: 7 translation engines with Multi-Engine Compare, Google spell check & Velocity OpenAI prompts, 6 TTS backends (Edge, Azure, Youdao, Google, OpenAI, Browser), multi-cursor Translate & Replace with naming styles & keepFormat, inline comment/doc & .ipynb translation with tag protection, Word Book with 7 export/import formats, Tag Manager & Word of the Day (22 commands, 4 settings pages, zero high-risk permissions)."
 description-file = "DESCRIPTION.md"
 authors = ["ruyimg"]
 homepage = "https://github.com/RuyimgByCN/openidea-translation"
 license = "Apache-2.0"
-change-notes = "0.2.1 — Built for OpenIDEA v0.1.58 (API 1.21): upgrades inline comment annotations to `set_actionable_decorations` with hover-card quick actions (Open Panel, Retranslate Doc, Hide Inline)."
+change-notes = "0.2.2 — OpenIDEA v0.1.60 (API 1.23): adds `translation-doc-tab` WebTab (`open-in-tab` with full panel RPC & async `tab.get()`), `popup = true` dialogs for Quick Translate & Word of the Day, native `onFileDrop` with binary/size guards, `pick_at` + `host::message` connection test, wordbook stripe badge updates, `hidden = true` internal commands, and `#9865` control theme tokens."
 change-notes-file = "CHANGELOG.md"
 categories = ["tools", "ai"]
-engines.openidea = "^1.21"
+engines.openidea = "^1.23"
 wasm = "dist/plugin.wasm"
 icon = "icons/icon.svg"
 icon-dark = "icons/icon_dark.svg"
@@ -18,6 +18,7 @@ activation = [
   "on-view:translation-popup",
   "on-view:quick-translate",
   "on-view:word-of-the-day",
+  "on-view:translation-doc-tab",
   "on-command:*",
   "on-event:caret-moved",
   "on-event:settings-changed",
@@ -128,6 +129,15 @@ secondary = true
 web = "web/index.html"
 header = "none"
 
+[[contributes.webTabs]]
+id = "translation-doc-tab"
+title = "Document Translation"
+icon = "icons/icon.svg"
+iconDark = "icons/icon_dark.svg"
+web = "web/index.html"
+keepAlive = true
+restorable = true
+
 [[contributes.overlays]]
 id = "translation-popup"
 web = "web/popup.html"
@@ -143,6 +153,7 @@ title = "Quick Translate"
 web = "web/index.html"
 width = 680
 height = 520
+popup = true
 
 [[contributes.dialogs]]
 id = "word-of-the-day"
@@ -150,6 +161,7 @@ title = "Word of the Day"
 web = "web/index.html"
 width = 560
 height = 420
+popup = true
 
 [[contributes.runAnything]]
 prefix = "tr"
@@ -264,6 +276,11 @@ title = "Translation: Open Translation Panel"
 category = "Translation"
 
 [[contributes.commands]]
+id = "open-in-tab"
+title = "Translation: Open in Editor Tab"
+category = "Translation"
+
+[[contributes.commands]]
 id = "open-wordbook"
 title = "Translation: Open Word Book"
 category = "Translation"
@@ -297,6 +314,7 @@ category = "Translation"
 id = "retry-pending-request"
 title = "Translation: Authorize Host & Retry Request"
 category = "Translation"
+hidden = true
 
 [[contributes.commands]]
 id = "translate-inclusive"
@@ -336,6 +354,7 @@ category = "Translation"
 id = "dismiss-popup"
 title = "Translation: Dismiss Translation Popup"
 category = "Translation"
+hidden = true
 
 [[contributes.commands]]
 id = "open-quick-translate"
@@ -370,6 +389,10 @@ command = "translate-and-replace"
 [[contributes.menus]]
 menu = "tools"
 command = "open-panel"
+
+[[contributes.menus]]
+menu = "tools"
+command = "open-in-tab"
 
 [[contributes.menus]]
 menu = "tools"

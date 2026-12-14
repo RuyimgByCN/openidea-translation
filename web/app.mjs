@@ -1285,6 +1285,18 @@ window.openidea?.onMessage(async (raw) => {
       if (msg.wordOfTheDay) state.wordOfTheDay = msg.wordOfTheDay;
       if (msg.view === "word-of-the-day") switchTab("wordbook");
       else if (msg.view === "quick-translate") switchTab("translate");
+      else if (msg.view === "translation-doc-tab" && state.lastDocFile) switchTab("document");
+      if (window.openidea?.tab?.get) {
+        window.openidea.tab.get().then((info) => {
+          if (!info?.params) return;
+          try {
+            const p = JSON.parse(info.params);
+            if (p?.tab) switchTab(p.tab);
+          } catch {
+            // ignore invalid tab params
+          }
+        });
+      }
       applyLocale();
       renderSelectOptions();
       updateSplitPreview();
@@ -1484,5 +1496,36 @@ window.openidea?.onMessage(async (raw) => {
 });
 
 setupEvents();
+if (window.openidea?.onFileDrop) {
+  const dropTarget = $("source-input");
+  const BLOCKED_BINARY_RE = /\.(png|jpe?g|gif|webp|pdf|zip|jar|class|wasm|exe|dmg|mp3|mp4|woff2?|ttf|ico)$/i;
+  window.openidea.onFileDragState?.((s) => {
+    dropTarget?.classList.toggle("drag-active", !!s?.active);
+  });
+  window.openidea.onFileDrop((files) => {
+    dropTarget?.classList.remove("drag-active");
+    const first = files?.[0];
+    if (!first) return;
+    if (BLOCKED_BINARY_RE.test(first.name) || first.data.byteLength > 256 * 1024) {
+      showToast(state.config.isZh ? `不支持拖入二进制或超大文件: ${first.name}` : `Unsupported binary or large file (>256 KiB): ${first.name}`);
+      return;
+    }
+    const sample = first.data.subarray(0, Math.min(first.data.byteLength, 4096));
+    if (sample.includes(0)) {
+      showToast(state.config.isZh ? `不支持二进制文件: ${first.name}` : `Unsupported binary file: ${first.name}`);
+      return;
+    }
+    const text = new TextDecoder("utf-8").decode(first.data).trim();
+    if (!text) return;
+    if (dropTarget) {
+      dropTarget.value = text.slice(0, 12000);
+      updateSplitPreview();
+      syncInputAutoHeight();
+    }
+    switchTab("translate");
+    triggerTranslate(text.slice(0, 12000));
+    showToast(`${first.name}`);
+  });
+}
 syncInputAutoHeight();
 send("ready");

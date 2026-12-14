@@ -1,3 +1,10 @@
+## 0.2.2 (OpenIDEA v0.1.60 / API 1.23)
+
+- Built against OpenIDEA `v0.1.60` (`engines.openidea = "^1.23"`).
+- Added `translation-doc-tab` Editor WebTab (`open-in-tab`) with full Translation panel RPC and async `window.openidea.tab.get()` tab selection, avoiding duplicate tabs during Document Translation.
+- Marked Quick Translate and Word of the Day dialogs with `popup = true`, added native `onFileDrop` (with binary/size guards), `host::pick_at` + `host::message` connection test notifications, and Word Book stripe badge updates on import.
+- Marked internal contextual commands with `hidden = true` and aligned button/control tokens with `#9865` themes.
+
 ## 0.2.1 (OpenIDEA v0.1.58 / API 1.21)
 
 - Built against OpenIDEA `v0.1.58` (`engines.openidea = "^1.21"`).

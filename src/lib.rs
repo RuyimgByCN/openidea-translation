@@ -27,7 +27,7 @@ use openidea_plugin::hover::{Document as HoverDocument, Hover, HoverProvider};
 use openidea_plugin::language_features::{Document as LangDocument, HoverAction, HoverActions};
 use openidea_plugin::providers::{CodeAction, Document as ProviderDocument, Providers};
 use openidea_plugin::search::{SearchItem, SearchPage, SearchProvider, SearchTarget};
-use openidea_plugin::views::{View, ViewEvent, Viewport, Views};
+use openidea_plugin::views::{TabPlacement, View, ViewEvent, Viewport, Views, WebTab};
 use openidea_plugin::{
     ActionableDecoration, CardAction, ContentAction, ContentDiff, ContentTab, ContentTabAction,
     ContentTabReply, Context, DecorationColors, Error, Event, EventKind, FileDialog, FileFilter,
@@ -40,6 +40,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 pub const VIEW: &str = "translation";
+pub const VIEW_DOC_TAB: &str = "translation-doc-tab";
 pub const VIEW_POPUP: &str = "translation-popup";
 pub const VIEW_DIALOG_QUICK: &str = "quick-translate";
 pub const VIEW_DIALOG_WOTD: &str = "word-of-the-day";
@@ -101,9 +102,83 @@ pub struct TranslationPlugin {
     last_target: Option<TargetContext>,
     startup_wotd_shown: bool,
     popup_visible: bool,
+    open_doc_tabs: Vec<String>,
+    last_doc_result: Option<Value>,
 }
 
 impl TranslationPlugin {
+    fn broadcast_view_and_tabs(&self, raw: &str) {
+        let _ = host::post_view_message(VIEW, raw);
+        for key in &self.open_doc_tabs {
+            let _ = host::post_tab_message(VIEW_DOC_TAB, key, raw);
+        }
+    }
+
+    fn open_editor_tab(&mut self, tab: &str, cfg: &TranslationConfig) -> Result<(), Error> {
+        let norm_tab = match tab.trim() {
+            "document" | "wordbook" | "history" | "engines" => tab.trim(),
+            _ => "translate",
+        };
+        let key = "main".to_owned();
+        let title = if cfg.is_zh() { "翻译" } else { "Translation" };
+        let mut wt = WebTab::new(VIEW_DOC_TAB, &key, title);
+        wt.placement = TabPlacement::BesideRight;
+        wt.params = Some(json!({ "tab": norm_tab }).to_string());
+        host::open_web_tab(&wt)?;
+        let was_open = self.open_doc_tabs.iter().any(|k| k == &key);
+        if !was_open {
+            self.open_doc_tabs.push(key.clone());
+        }
+        let mut cfg_copy = cfg.clone();
+        if was_open {
+            let payload = self.build_full_state_payload(VIEW_DOC_TAB, &mut cfg_copy);
+            let _ = host::post_tab_message(VIEW_DOC_TAB, &key, &payload);
+            let nav = json!({ "op": "navigate", "tab": norm_tab }).to_string();
+            let _ = host::post_tab_message(VIEW_DOC_TAB, &key, &nav);
+        }
+        Ok(())
+    }
+
+    fn update_wordbook_badge(&self, count: usize) {
+        let badge = (count > 0).then(|| count.to_string());
+        let _ = host::set_view_badge(VIEW, badge.as_deref());
+    }
+
+    fn pick_near_doc(
+        title: &str,
+        path: &str,
+        line: u32,
+        items: &[PickItem],
+    ) -> Result<Option<String>, Error> {
+        match host::pick_at(title, path, line, items) {
+            Ok(picked) => Ok(picked),
+            Err(_) => host::pick(title, items),
+        }
+    }
+
+    fn pick_near_caret(
+        &self,
+        title: &str,
+        ctx: Option<&Invocation>,
+        items: &[PickItem],
+    ) -> Result<Option<String>, Error> {
+        if let Some(editor) = ctx.and_then(|c| c.editor()) {
+            let line = editor
+                .selections()
+                .ok()
+                .and_then(|sels| sels.first().map(|s| s.start.line))
+                .unwrap_or(0);
+            let path = editor.path();
+            if !path.is_empty() {
+                return Self::pick_near_doc(title, &path, line, items);
+            }
+        }
+        if let Some(ref target) = self.last_target {
+            return Self::pick_near_doc(title, &target.path, target.range.start.line, items);
+        }
+        host::pick(title, items)
+    }
+
     fn ensure_cache(&mut self, ttl_hours: u64) {
         if !self.cache_loaded {
             self.cache = load_cache();
@@ -235,7 +310,7 @@ impl TranslationPlugin {
             "cacheCount": self.cache.len(),
         });
         let raw = payload.to_string();
-        let _ = host::post_view_message(VIEW, &raw);
+        self.broadcast_view_and_tabs(&raw);
         let _ = host::post_view_message(VIEW_DIALOG_QUICK, &raw);
         let _ = host::post_view_message(
             VIEW_POPUP,
@@ -257,7 +332,7 @@ impl TranslationPlugin {
         );
     }
 
-    fn post_full_state_for_view(&mut self, view_id: &str, cfg: &TranslationConfig) {
+    fn build_full_state_payload(&mut self, view_id: &str, cfg: &mut TranslationConfig) -> String {
         self.ensure_cache(cfg.cache_ttl_hours);
         let wordbook = load_wordbook();
         let history = load_history();
@@ -277,7 +352,7 @@ impl TranslationPlugin {
         } else {
             (Vec::new(), false)
         };
-        let payload = json!({
+        json!({
             "op": "init-state",
             "view": view_id,
             "config": snap,
@@ -289,8 +364,14 @@ impl TranslationPlugin {
             "lastCandidates": last_candidates,
             "inWordbook": in_wordbook,
             "wordOfTheDay": wotd,
-        });
-        let _ = host::post_view_message(view_id, &payload.to_string());
+        })
+        .to_string()
+    }
+
+    fn post_full_state_for_view(&mut self, view_id: &str, cfg: &TranslationConfig) {
+        let mut cfg_copy = cfg.clone();
+        let raw = self.build_full_state_payload(view_id, &mut cfg_copy);
+        let _ = host::post_view_message(view_id, &raw);
     }
 
     fn post_full_state(&mut self, cfg: &TranslationConfig) {
@@ -298,21 +379,23 @@ impl TranslationPlugin {
     }
 
     fn post_config_only(&self, cfg: &TranslationConfig) {
-        let payload = json!({
+        let raw = json!({
             "op": "config",
             "config": cfg.snapshot(),
             "cacheCount": self.cache.len(),
-        });
-        let _ = host::post_view_message(VIEW, &payload.to_string());
+        })
+        .to_string();
+        self.broadcast_view_and_tabs(&raw);
     }
 
     fn post_error_to_view(&self, op: &str, err: &Error) {
-        let payload = json!({
+        let raw = json!({
             "op": "error",
             "sourceOp": op,
             "message": err.to_string(),
-        });
-        let _ = host::post_view_message(VIEW, &payload.to_string());
+        })
+        .to_string();
+        self.broadcast_view_and_tabs(&raw);
     }
 
     fn dispatch_tts(
@@ -482,7 +565,7 @@ impl TranslationPlugin {
             } else {
                 "Translate Selection with Engine:"
             };
-            let Some(picked) = host::pick(title, &items)? else {
+            let Some(picked) = self.pick_near_caret(title, Some(ctx), &items)? else {
                 return Ok(None);
             };
             EngineId::parse(&picked).ok_or_else(|| Error::Invalid("Invalid engine".into()))?
@@ -595,7 +678,7 @@ impl TranslationPlugin {
             } else {
                 "Select Target Language for Replacement:"
             };
-            match host::pick(prompt, &items)? {
+            match self.pick_near_caret(prompt, Some(ctx), &items)? {
                 Some(code) => code,
                 None => return Ok(None),
             }
@@ -697,7 +780,7 @@ impl TranslationPlugin {
                 } else {
                     format!("Replace \"{}\" with:", core_raw)
                 };
-                match host::pick(&title, &items)? {
+                match self.pick_near_caret(&title, Some(ctx), &items)? {
                     Some(choice) => choice,
                     None => return Ok(None),
                 }
@@ -1162,6 +1245,19 @@ impl TranslationPlugin {
             },
         );
 
+        let doc_payload = json!({
+            "op": "doc-file-result",
+            "fileName": base_name,
+            "sourceLang": resolved_src,
+            "targetLang": resolved_tgt,
+            "bilingual": cfg.doc_bilingual_mode,
+            "isIpynb": is_ipynb,
+            "original": doc.text,
+            "translation": translated_buf,
+        });
+        let doc_payload_str = doc_payload.to_string();
+        self.last_doc_result = Some(doc_payload);
+
         let zh = cfg.is_zh();
         if cfg.open_doc_preview_tab {
             let tab = ContentTab {
@@ -1198,20 +1294,7 @@ impl TranslationPlugin {
             let _ = host::open_content_tab(&tab);
         }
 
-        let _ = host::post_view_message(
-            VIEW,
-            &json!({
-                "op": "doc-file-result",
-                "fileName": base_name,
-                "sourceLang": resolved_src,
-                "targetLang": resolved_tgt,
-                "bilingual": cfg.doc_bilingual_mode,
-                "isIpynb": is_ipynb,
-                "original": doc.text,
-                "translation": translated_buf,
-            })
-            .to_string(),
-        );
+        self.broadcast_view_and_tabs(&doc_payload_str);
         Ok(if !cfg.open_doc_preview_tab {
             Some(if zh {
                 format!("已完成文档翻译：{base_name}")
@@ -1348,11 +1431,9 @@ impl TranslationPlugin {
             mastered: false,
         };
         let (list, _, created) = upsert_wordbook_entry(entry)?;
+        self.update_wordbook_badge(list.len());
         self.post_result_to_view(&res, cfg);
-        let _ = host::post_view_message(
-            VIEW,
-            &json!({ "op": "wordbook-sync", "wordbook": list }).to_string(),
-        );
+        self.broadcast_view_and_tabs(&json!({ "op": "wordbook-sync", "wordbook": list }).to_string());
         Ok(Some(if cfg.is_zh() {
             if created {
                 format!("已将 \"{}\" 添加到生词本", target.raw_text)
@@ -1479,6 +1560,7 @@ impl Plugin for TranslationPlugin {
         let _ = host::subscribe(EventKind::CaretMoved);
         let _ = host::subscribe(EventKind::ProjectClosed);
         refresh_status_menu(&cfg);
+        self.update_wordbook_badge(load_wordbook().len());
         if !self.startup_wotd_shown && cfg.show_words_on_startup {
             self.startup_wotd_shown = true;
             let _ = self.handle_word_of_the_day(&cfg);
@@ -1539,6 +1621,10 @@ impl Plugin for TranslationPlugin {
                 self.post_full_state(&cfg);
                 Ok(None)
             }
+            "open-in-tab" => {
+                self.open_editor_tab(arg.unwrap_or("translate"), &cfg)?;
+                Ok(None)
+            }
             "open-wordbook" => {
                 host::reveal_view(VIEW)?;
                 self.post_full_state(&cfg);
@@ -1570,7 +1656,7 @@ impl Plugin for TranslationPlugin {
                         })
                         .collect();
                     let title = if zh { "选择翻译引擎" } else { "Select Translation Engine" };
-                    let Some(picked) = host::pick(title, &items)? else {
+                    let Some(picked) = self.pick_near_caret(title, Some(ctx), &items)? else {
                         return Ok(None);
                     };
                     EngineId::parse(&picked).ok_or_else(|| Error::Invalid("Invalid engine".into()))?
@@ -1598,7 +1684,7 @@ impl Plugin for TranslationPlugin {
                         })
                         .collect();
                     let title = if zh { "选择目标语言" } else { "Select Target Language" };
-                    let Some(picked) = host::pick(title, &items)? else {
+                    let Some(picked) = self.pick_near_caret(title, Some(ctx), &items)? else {
                         return Ok(None);
                     };
                     picked
@@ -1661,7 +1747,7 @@ impl Plugin for TranslationPlugin {
                 } else {
                     &cfg.primary_language
                 };
-                let res = translate_with_engine_mode(
+                let res = match translate_with_engine_mode(
                     cfg.engine,
                     "Hello",
                     "Hello",
@@ -1669,7 +1755,14 @@ impl Plugin for TranslationPlugin {
                     sample_tgt,
                     &cfg,
                     false,
-                )?;
+                ) {
+                    Ok(r) => r,
+                    Err(err) => {
+                        let title = if cfg.is_zh() { "连接测试失败" } else { "Connection Test Failed" };
+                        let _ = host::message(NotificationLevel::Error, title, &err.to_string());
+                        return Err(err);
+                    }
+                };
                 let msg = if cfg.is_zh() {
                     format!(
                         "{} 连接成功 ({}ms): Hello → {}",
@@ -1685,8 +1778,9 @@ impl Plugin for TranslationPlugin {
                         res.translation
                     )
                 };
-                let _ = host::post_view_message(
-                    VIEW,
+                let title = if cfg.is_zh() { "连接测试成功" } else { "Connection Test Passed" };
+                let _ = host::message(NotificationLevel::Info, title, &msg);
+                self.broadcast_view_and_tabs(
                     &json!({ "op": "test-connection-result", "ok": true, "message": msg })
                         .to_string(),
                 );
@@ -1956,6 +2050,7 @@ impl Views for TranslationPlugin {
         _ctx: &Invocation,
     ) -> Result<View, Error> {
         if view != VIEW
+            && view != VIEW_DOC_TAB
             && view != VIEW_POPUP
             && view != VIEW_DIALOG_QUICK
             && view != VIEW_DIALOG_WOTD
@@ -1966,6 +2061,36 @@ impl Views for TranslationPlugin {
     }
 
     fn handle(&mut self, view: &str, event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
+        if view == VIEW_DOC_TAB {
+            if let Some(closed_key) = event.tab_closed() {
+                self.open_doc_tabs.retain(|k| k != &closed_key);
+                return Ok(());
+            }
+            if let Some(vis) = event.tab_visibility() {
+                if vis.visible && !self.open_doc_tabs.iter().any(|k| k == &vis.key) {
+                    self.open_doc_tabs.push(vis.key);
+                }
+                return Ok(());
+            }
+            if let Some(tm) = event.tab_message() {
+                if !self.open_doc_tabs.iter().any(|k| k == &tm.key) {
+                    self.open_doc_tabs.push(tm.key.clone());
+                }
+                if let Ok(payload) = serde_json::from_str::<Value>(&tm.text)
+                    && payload.get("op").and_then(Value::as_str) == Some("ready")
+                {
+                    let mut cfg = TranslationConfig::load();
+                    let init_raw = self.build_full_state_payload(VIEW_DOC_TAB, &mut cfg);
+                    let _ = host::post_tab_message(VIEW_DOC_TAB, &tm.key, &init_raw);
+                    if let Some(ref doc_res) = self.last_doc_result {
+                        let _ = host::post_tab_message(VIEW_DOC_TAB, &tm.key, &doc_res.to_string());
+                    }
+                    return Ok(());
+                }
+                return self.handle_view_raw_message(VIEW_DOC_TAB, &tm.text, ctx);
+            }
+            return Ok(());
+        }
         if view != VIEW
             && view != VIEW_POPUP
             && view != VIEW_DIALOG_QUICK
@@ -1976,7 +2101,13 @@ impl Views for TranslationPlugin {
         let ViewEvent::Message(raw) = event else {
             return Ok(());
         };
-        let Ok(payload) = serde_json::from_str::<Value>(&raw) else {
+        self.handle_view_raw_message(view, &raw, ctx)
+    }
+}
+
+impl TranslationPlugin {
+    fn handle_view_raw_message(&mut self, view: &str, raw: &str, ctx: &Invocation) -> Result<(), Error> {
+        let Ok(payload) = serde_json::from_str::<Value>(raw) else {
             return Ok(());
         };
         let op = payload.get("op").and_then(Value::as_str).unwrap_or("");
@@ -2142,8 +2273,7 @@ impl Views for TranslationPlugin {
                         })),
                     }
                 }
-                let _ = host::post_view_message(
-                    VIEW,
+                self.broadcast_view_and_tabs(
                     &json!({
                         "op": "compare-results",
                         "originalText": raw_input,
@@ -2234,8 +2364,7 @@ impl Views for TranslationPlugin {
             }
             "grab-selection" => match self.extract_from_active_editor(ctx, &cfg) {
                 Ok((editor, _doc, target)) => {
-                    let _ = host::post_view_message(
-                        VIEW,
+                    self.broadcast_view_and_tabs(
                         &json!({
                             "op": "editor-selection",
                             "text": target.raw_text,
@@ -2444,8 +2573,8 @@ impl Views for TranslationPlugin {
                         mastered: false,
                     };
                     if let Ok((list, _, _)) = upsert_wordbook_entry(entry) {
-                        let _ = host::post_view_message(
-                            VIEW,
+                        self.update_wordbook_badge(list.len());
+                        self.broadcast_view_and_tabs(
                             &json!({ "op": "wordbook-sync", "wordbook": list }).to_string(),
                         );
                     }
@@ -2503,8 +2632,8 @@ impl Views for TranslationPlugin {
                 let mut list = load_wordbook();
                 list.retain(|e| e.id != id);
                 let _ = save_wordbook(&list);
-                let _ = host::post_view_message(
-                    VIEW,
+                self.update_wordbook_badge(list.len());
+                self.broadcast_view_and_tabs(
                     &json!({ "op": "wordbook-sync", "wordbook": list }).to_string(),
                 );
             }
@@ -2594,15 +2723,15 @@ impl Views for TranslationPlugin {
                     Ok(Some(path)) => match host::fs::read_file(&path) {
                         Ok(raw_data) => match import_wordbook_text(&raw_data) {
                             Ok((list, count)) => {
-                                let _ = host::post_view_message(
-                                    view,
-                                    &json!({
-                                        "op": "wordbook-sync",
-                                        "wordbook": list,
-                                        "importedCount": count,
-                                    })
-                                    .to_string(),
-                                );
+                                self.update_wordbook_badge(list.len());
+                                let msg = json!({
+                                    "op": "wordbook-sync",
+                                    "wordbook": list,
+                                    "importedCount": count,
+                                })
+                                .to_string();
+                                let _ = host::post_view_message(view, &msg);
+                                self.broadcast_view_and_tabs(&msg);
                             }
                             Err(err) => self.post_error_to_view(op, &err),
                         },
@@ -2616,8 +2745,8 @@ impl Views for TranslationPlugin {
                 let raw_data = payload.get("content").and_then(Value::as_str).unwrap_or("");
                 match import_wordbook_text(raw_data) {
                     Ok((list, count)) => {
-                        let _ = host::post_view_message(
-                            VIEW,
+                        self.update_wordbook_badge(list.len());
+                        self.broadcast_view_and_tabs(
                             &json!({
                                 "op": "wordbook-sync",
                                 "wordbook": list,
@@ -2764,8 +2893,9 @@ impl Views for TranslationPlugin {
                                 res.translation
                             )
                         };
-                        let _ = host::post_view_message(
-                            VIEW,
+                        let title = if cfg.is_zh() { "连接测试成功" } else { "Connection Test Passed" };
+                        let _ = host::message(NotificationLevel::Info, title, &msg);
+                        self.broadcast_view_and_tabs(
                             &json!({ "op": "test-connection-result", "ok": true, "message": msg })
                                 .to_string(),
                         );
@@ -2779,8 +2909,9 @@ impl Views for TranslationPlugin {
                         );
                     }
                     Err(err) => {
-                        let _ = host::post_view_message(
-                            VIEW,
+                        let title = if cfg.is_zh() { "连接测试失败" } else { "Connection Test Failed" };
+                        let _ = host::message(NotificationLevel::Error, title, &err.to_string());
+                        self.broadcast_view_and_tabs(
                             &json!({
                                 "op": "test-connection-result",
                                 "ok": false,
@@ -2980,7 +3111,7 @@ impl Providers for TranslationPlugin {
             } else {
                 format!("Replace \"{}\" with:", core_raw)
             };
-            match host::pick(&title, &items)? {
+            match Self::pick_near_doc(&title, &doc.path, data.range.start.line, &items)? {
                 Some(choice) => choice,
                 None => return Err(Error::Cancelled),
             }
@@ -3928,5 +4059,68 @@ mod tests {
         plugin.handle_events(&[Event::ProjectClosed("/proj".into())], &host.invocation());
         assert!(plugin.annotated_files.is_empty());
         assert!(!plugin.popup_visible);
+    }
+
+    #[test]
+    fn api_123_doc_webtab_pick_at_wordbook_badge_and_connection_message() {
+        let host = setup_host();
+        host.on_fetch(|_| {
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: ms_resp("文档译文"),
+            })
+        });
+        host.open_editor("/proj/notes.md", "markdown", "# Title\nHello world", &[(0, 0, 0, 0)]);
+
+        let mut plugin = TranslationPlugin::default();
+        let inv = host.invocation();
+        plugin.activate(&host.context("ruyimg.translation")).unwrap();
+
+        // 1. open-in-tab opens translation-doc-tab and delivers tab ready/translate/closed lifecycle
+        plugin.run_command("open-in-tab", &inv, Some("translate")).unwrap();
+        assert_eq!(plugin.open_doc_tabs, vec!["main".to_owned()]);
+        plugin
+            .handle(
+                VIEW_DOC_TAB,
+                ViewEvent::from_tab_message("main", r#"{"op":"ready"}"#),
+                &inv,
+            )
+            .unwrap();
+        plugin
+            .handle(
+                VIEW_DOC_TAB,
+                ViewEvent::from_tab_message("main", r#"{"op":"translate","text":"hello"}"#),
+                &inv,
+            )
+            .unwrap();
+
+        // 2. translate-document uses ContentTab + broadcasts to open WebTab without creating duplicate WebTabs
+        plugin.run_command("translate-document", &inv, None).unwrap();
+        assert_eq!(plugin.open_doc_tabs, vec!["main".to_owned()]);
+
+        plugin
+            .handle(VIEW_DOC_TAB, ViewEvent::from_tab_closed("main"), &inv)
+            .unwrap();
+        assert!(plugin.open_doc_tabs.is_empty());
+
+        // 2. test-connection succeeds and pick_near_caret falls back cleanly in mock host
+        let conn = plugin
+            .run_command("test-connection", &inv, None)
+            .unwrap()
+            .unwrap();
+        assert!(!conn.is_empty());
+
+        host.answer_next_prompt(Some(&["zh-CN"]));
+        let picked_msg = plugin
+            .run_command("switch-target-language", &inv, None)
+            .unwrap()
+            .unwrap();
+        assert!(picked_msg.contains("Chinese") || picked_msg.contains("中文"));
+
+        // 3. Adding to Word Book updates wordbook cleanly
+        host.open_editor("/proj/notes.md", "markdown", "cache", &[(0, 0, 0, 5)]);
+        plugin.run_command("add-to-wordbook", &inv, None).unwrap();
+        assert_eq!(load_wordbook().len(), 1);
     }
 }
