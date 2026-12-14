@@ -1,12 +1,12 @@
 id = "ruyimg.translation"
 name = "Translation"
-version = "0.2.2"
+version = "0.2.3"
 description = "YiiGuxing TranslationPlugin for OpenIDEA: 7 translation engines with Multi-Engine Compare, Google spell check & Velocity OpenAI prompts, 6 TTS backends (Edge, Azure, Youdao, Google, OpenAI, Browser), multi-cursor Translate & Replace with naming styles & keepFormat, inline comment/doc & .ipynb translation with tag protection, Word Book with 7 export/import formats, Tag Manager & Word of the Day (22 commands, 4 settings pages, zero high-risk permissions)."
 description-file = "DESCRIPTION.md"
 authors = ["ruyimg"]
 homepage = "https://github.com/RuyimgByCN/openidea-translation"
 license = "Apache-2.0"
-change-notes = "0.2.2 — OpenIDEA v0.1.60 (API 1.23): adds `translation-doc-tab` WebTab (`open-in-tab` with full panel RPC & async `tab.get()`), `popup = true` dialogs for Quick Translate & Word of the Day, native `onFileDrop` with binary/size guards, `pick_at` + `host::message` connection test, wordbook stripe badge updates, `hidden = true` internal commands, and `#9865` control theme tokens."
+change-notes = "0.2.3 — Dynamic selection-aware 9-grid overlay placement (using editor.visible_lines() and selection line/column) and content-fit auto-height via window.openidea.overlay.place({ anchor, height }) for the translation popup."
 change-notes-file = "CHANGELOG.md"
 categories = ["tools", "ai"]
 engines.openidea = "^1.23"

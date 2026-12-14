@@ -1,3 +1,8 @@
+## 0.2.3（适配 OpenIDEA v0.1.60 / API 1.23）
+
+- 为右键翻译弹窗（`translation-popup`）新增基于 `editor.visible_lines()` 与选区行列的九宫格动态避让定位，自动避开当前选中文本与左侧边栏。
+- 在 `web/popup.html` 与 `web/popup.mjs` 中接入 `window.openidea.overlay.place({ anchor, height })`（`96px–460px`），随译文及流式增量结果自适应调整高度与位置。
+
 ## 0.2.2（适配 OpenIDEA v0.1.60 / API 1.23）
 
 - 基于 OpenIDEA `v0.1.60`（`engines.openidea = "^1.23"`）构建。

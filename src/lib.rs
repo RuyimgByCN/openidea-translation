@@ -102,6 +102,7 @@ pub struct TranslationPlugin {
     last_target: Option<TargetContext>,
     startup_wotd_shown: bool,
     popup_visible: bool,
+    popup_anchor: Option<&'static str>,
     open_doc_tabs: Vec<String>,
     last_doc_result: Option<Value>,
 }
@@ -314,21 +315,30 @@ impl TranslationPlugin {
         let _ = host::post_view_message(VIEW_DIALOG_QUICK, &raw);
         let _ = host::post_view_message(
             VIEW_POPUP,
-            &json!({ "op": "popup-result", "result": res }).to_string(),
+            &json!({
+                "op": "popup-result",
+                "result": res,
+                "anchor": self.popup_anchor.unwrap_or("bottom-right"),
+            })
+            .to_string(),
         );
     }
 
     fn set_popup_visible(&mut self, visible: bool) {
         self.popup_visible = visible;
+        if !visible {
+            self.popup_anchor = None;
+        }
         let _ = host::set_context("popupVisible", visible);
     }
 
-    fn show_translation_popup(&mut self, res: &TranslationResult) {
+    fn show_translation_popup(&mut self, res: &TranslationResult, anchor: &'static str) {
+        self.popup_anchor = Some(anchor);
         self.set_popup_visible(true);
         let _ = host::reveal_view(VIEW_POPUP);
         let _ = host::post_view_message(
             VIEW_POPUP,
-            &json!({ "op": "popup-result", "result": res }).to_string(),
+            &json!({ "op": "popup-result", "result": res, "anchor": anchor }).to_string(),
         );
     }
 
@@ -493,7 +503,7 @@ impl TranslationPlugin {
         mode_override: Option<&str>,
         engine_override: Option<EngineId>,
     ) -> Result<Option<String>, Error> {
-        let (_editor, _doc, target) = self.extract_with_mode(ctx, cfg, mode_override)?;
+        let (editor, _doc, target) = self.extract_with_mode(ctx, cfg, mode_override)?;
         let engine = engine_override.unwrap_or(cfg.engine);
         let res = self.translate_cached_or_live(
             &target.raw_text,
@@ -503,8 +513,10 @@ impl TranslationPlugin {
             engine,
             cfg,
         )?;
+        let anchor = compute_popup_anchor(Some(&editor), Some(target.range));
+        self.popup_anchor = Some(anchor);
         self.post_result_to_view(&res, cfg);
-        self.show_translation_popup(&res);
+        self.show_translation_popup(&res, anchor);
         if cfg.tts_auto_play && target.query_text.chars().count() <= 80 {
             let _ = self.dispatch_tts(&target.query_text, Some(&res.source_lang), None, cfg);
         }
@@ -2119,7 +2131,12 @@ impl TranslationPlugin {
                     if let Some(ref res) = self.last_result {
                         let _ = host::post_view_message(
                             VIEW_POPUP,
-                            &json!({ "op": "popup-result", "result": res }).to_string(),
+                            &json!({
+                                "op": "popup-result",
+                                "result": res,
+                                "anchor": self.popup_anchor.unwrap_or("bottom-right"),
+                            })
+                            .to_string(),
                         );
                     }
                 } else {
@@ -3353,13 +3370,57 @@ impl RunAnything for TranslationPlugin {
                     cfg.engine,
                     &cfg,
                 ) {
+                    self.popup_anchor = Some("bottom-right");
                     self.post_result_to_view(&res, &cfg);
-                    self.show_translation_popup(&res);
+                    self.show_translation_popup(&res, "bottom-right");
                 }
                 true
             }
         }
     }
+}
+
+fn compute_popup_anchor_for_viewport(
+    visible_lines: Option<(u32, u32)>,
+    range: Option<Range>,
+) -> &'static str {
+    let (Some((first, last)), Some(range)) = (visible_lines, range) else {
+        return "bottom-right";
+    };
+    let sel_line = range.start.line + range.end.line.saturating_sub(range.start.line) / 2;
+    let sel_col = range.start.character;
+    let span = last.saturating_sub(first).max(1) as f32;
+    let v_pos = if sel_line <= first {
+        0.0
+    } else if sel_line >= last {
+        1.0
+    } else {
+        (sel_line - first) as f32 / span
+    };
+
+    // Place the overlay away from the selected line/column without hugging the left sidebar.
+    if v_pos < 0.40 {
+        if sel_col < 60 {
+            "bottom-center"
+        } else {
+            "bottom-right"
+        }
+    } else if v_pos <= 0.65 {
+        if sel_col < 60 {
+            "middle-right"
+        } else {
+            "top-center"
+        }
+    } else if sel_col < 60 {
+        "top-center"
+    } else {
+        "top-right"
+    }
+}
+
+fn compute_popup_anchor(editor: Option<&TextEditor>, range: Option<Range>) -> &'static str {
+    let visible_lines = editor.and_then(|ed| ed.visible_lines().ok().flatten());
+    compute_popup_anchor_for_viewport(visible_lines, range)
 }
 
 fn truncate_label(s: &str, max_chars: usize) -> String {
@@ -4122,5 +4183,83 @@ mod tests {
         host.open_editor("/proj/notes.md", "markdown", "cache", &[(0, 0, 0, 5)]);
         plugin.run_command("add-to-wordbook", &inv, None).unwrap();
         assert_eq!(load_wordbook().len(), 1);
+    }
+
+    #[test]
+    fn dynamic_popup_anchor_adapts_to_selection_viewport_and_column() {
+        assert_eq!(compute_popup_anchor_for_viewport(None, None), "bottom-right");
+        assert_eq!(
+            compute_popup_anchor_for_viewport(
+                Some((10, 50)),
+                Some(Range::new(Position::new(12, 10), Position::new(12, 20)))
+            ),
+            "bottom-center"
+        );
+        assert_eq!(
+            compute_popup_anchor_for_viewport(
+                Some((10, 50)),
+                Some(Range::new(Position::new(12, 72), Position::new(12, 85)))
+            ),
+            "bottom-right"
+        );
+        assert_eq!(
+            compute_popup_anchor_for_viewport(
+                Some((10, 50)),
+                Some(Range::new(Position::new(30, 8), Position::new(30, 18)))
+            ),
+            "middle-right"
+        );
+        assert_eq!(
+            compute_popup_anchor_for_viewport(
+                Some((10, 50)),
+                Some(Range::new(Position::new(30, 80), Position::new(30, 92)))
+            ),
+            "top-center"
+        );
+        assert_eq!(
+            compute_popup_anchor_for_viewport(
+                Some((10, 50)),
+                Some(Range::new(Position::new(45, 12), Position::new(45, 24)))
+            ),
+            "top-center"
+        );
+        assert_eq!(
+            compute_popup_anchor_for_viewport(
+                Some((10, 50)),
+                Some(Range::new(Position::new(45, 75), Position::new(45, 90)))
+            ),
+            "top-right"
+        );
+
+        let host = setup_host();
+        host.on_fetch(|_| {
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: ms_resp("页脚按钮"),
+            })
+        });
+        let long_text = "\n".repeat(45) + &" ".repeat(70) + "footerButton";
+        host.open_editor("/proj/src/ui.ts", "typescript", &long_text, &[(45, 70, 45, 82)]);
+        host.set_visible_lines(10, 50);
+
+        let mut plugin = TranslationPlugin::default();
+        plugin.run_command("translate", &host.invocation(), None).unwrap();
+        assert_eq!(plugin.popup_anchor, Some("top-right"));
+        let has_top_right = host.view_messages().iter().any(|(v, m)| {
+            v == VIEW_POPUP && m.contains("popup-result") && m.contains("\"anchor\":\"top-right\"")
+        });
+        assert!(has_top_right);
+
+        plugin
+            .handle(
+                VIEW_POPUP,
+                ViewEvent::Message(r#"{"op":"ready"}"#.into()),
+                &host.invocation(),
+            )
+            .unwrap();
+        assert!(host.view_messages().last().is_some_and(|(v, m)| {
+            v == VIEW_POPUP && m.contains("popup-result") && m.contains("\"anchor\":\"top-right\"")
+        }));
     }
 }

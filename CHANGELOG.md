@@ -1,3 +1,8 @@
+## 0.2.3 (OpenIDEA v0.1.60 / API 1.23)
+
+- Added selection-aware dynamic 9-grid overlay placement (`compute_popup_anchor`) using `editor.visible_lines()` and selection line/column so `translation-popup` avoids covering the selected text and left sidebar.
+- Added content-fit auto-height in `web/popup.html` & `web/popup.mjs` using `window.openidea.overlay.place({ anchor, height })` (`96px–460px`), updating smoothly on initial render and streaming `translation-delta` updates.
+
 ## 0.2.2 (OpenIDEA v0.1.60 / API 1.23)
 
 - Built against OpenIDEA `v0.1.60` (`engines.openidea = "^1.23"`).
