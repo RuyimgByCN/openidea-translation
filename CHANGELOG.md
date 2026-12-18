@@ -1,3 +1,9 @@
+## 0.3.0 (OpenIDEA v0.1.61 / API 1.24)
+
+- Added opt-in automatic translation for native mouse-hover documentation (`hover-append`, contributed by `@tutourenshi` in #2) across JDK, third-party dependencies, and project symbols, controlled by **Automatically translate hover documentation** (`translateNativeHoverDocs`, default `false`) and optional `code.semantics` capability.
+- Protects code blocks, inline code, links, and Javadoc inline tags with whitespace-tolerant placeholder restoration, skips signature-only tooltips and same-language CJK/JA/KO docs before making network requests, disables streaming into the panel, and excludes hover translations from Translation History.
+- Preserves all `0.2.4` source-comment hover translation and `hover-actions` fixes.
+
 ## 0.2.4 (OpenIDEA v0.1.60 / API 1.23)
 
 - Added source code comment translation on hover (`HoverProvider::hover`): hovering inside a comment block displays cached comment translations with zero network delay without triggering on code before trailing comments.

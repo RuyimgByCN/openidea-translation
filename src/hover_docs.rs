@@ -31,6 +31,9 @@ impl HoverAppendProvider for TranslationPlugin {
         } else {
             &cfg.target_language
         };
+        if prepared.already_in_target_language(target) {
+            return None;
+        }
         // Auto-detect from the documentation rather than the programming language.
         // Do not apply the regular panel's primary/secondary language switching.
         let key = format!(
@@ -63,6 +66,7 @@ impl HoverAppendProvider for TranslationPlugin {
 
 struct Prepared<'a> {
     query: String,
+    prose: String,
     protected: Vec<&'a str>,
     marker: String,
     markdown: bool,
@@ -145,6 +149,7 @@ impl<'a> Prepared<'a> {
         }
         let mut output = Self {
             query: String::new(),
+            prose: String::new(),
             protected: Vec::new(),
             marker: prefix,
             markdown,
@@ -192,17 +197,65 @@ impl<'a> Prepared<'a> {
         if output.query.contains("{{secret:") {
             return None;
         }
+        output.prose = prose;
         Some(output)
+    }
+
+    fn already_in_target_language(&self, target: &str) -> bool {
+        let mut han = 0usize;
+        let mut kana = 0usize;
+        let mut hangul = 0usize;
+        let mut latin = 0usize;
+        for ch in self.prose.chars() {
+            match ch as u32 {
+                0x3040..=0x30FF | 0x31F0..=0x31FF => kana += 1,
+                0xAC00..=0xD7AF | 0x1100..=0x11FF | 0x3130..=0x318F => hangul += 1,
+                0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF => han += 1,
+                _ if ch.is_ascii_alphabetic() || (0x00C0..=0x024F).contains(&(ch as u32)) => {
+                    latin += 1;
+                }
+                _ => {}
+            }
+        }
+        let tgt = target.trim();
+        if tgt.eq_ignore_ascii_case("zh-CN")
+            || tgt.eq_ignore_ascii_case("zh-TW")
+            || tgt.eq_ignore_ascii_case("zh")
+        {
+            han > 0 && han * 2 >= latin && kana == 0 && hangul == 0
+        } else if tgt.eq_ignore_ascii_case("ja") {
+            kana > 0
+        } else if tgt.eq_ignore_ascii_case("ko") {
+            hangul > 0
+        } else {
+            false
+        }
     }
 
     fn restore(self, translated: &str) -> Option<String> {
         let mut out = translated.to_owned();
-        for (i, raw) in self.protected.iter().enumerate() {
-            let token = format!("[[{}{i}]]", self.marker);
-            if out.matches(&token).count() != 1 {
+        if !self.protected.is_empty() {
+            let pattern = format!(r"\[\[\s*{}(\d+)\s*\]\]", regex::escape(&self.marker));
+            let re = Regex::new(&pattern).ok()?;
+            let mut counts = vec![0usize; self.protected.len()];
+            for caps in re.captures_iter(translated) {
+                let idx = caps.get(1)?.as_str().parse::<usize>().ok()?;
+                let slot = counts.get_mut(idx)?;
+                *slot += 1;
+            }
+            if counts.into_iter().any(|c| c != 1) {
                 return None;
             }
-            out = out.replace(&token, raw);
+            out = re
+                .replace_all(translated, |caps: &regex::Captures| {
+                    caps.get(1)
+                        .and_then(|m| m.as_str().parse::<usize>().ok())
+                        .and_then(|idx| self.protected.get(idx))
+                        .copied()
+                        .unwrap_or("")
+                        .to_owned()
+                })
+                .into_owned();
         }
         if out.contains(&format!("[[{}", self.marker)) {
             return None;
@@ -321,5 +374,46 @@ mod tests {
         host.set_setting("translateNativeHoverDocs", "false");
         assert!(p.append_hover(&d).is_none());
         assert_eq!(host.requests().len(), 1);
+    }
+
+    #[test]
+    fn skips_same_language_non_latin_docs_and_tolerates_spaced_placeholders() {
+        let host = MockHost::install().with_capabilities(&["net:127.0.0.1", "storage", "secrets"]);
+        host.set_setting("translateNativeHoverDocs", "true");
+        host.set_setting("primaryLanguage", "\"zh-CN\"");
+        host.set_setting("engine", "\"openai\"");
+        host.set_setting("openaiBaseUrl", "\"http://127.0.0.1:18453/v1\"");
+        host.on_fetch(|_| {
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: br#"{"choices":[{"message":{"content":"\u8fd4\u56de\u5b57\u7b26 [[ TT_0 ]] \u503c"}}]}"#
+                    .to_vec(),
+            })
+        });
+
+        let mut p = TranslationPlugin::default();
+        let zh_doc = doc("java", "```java\nvoid run()\n```\n\n根据当前用户配置执行异步初始化任务。");
+        assert!(p.append_hover(&zh_doc).is_none());
+        assert_eq!(host.requests().len(), 0);
+
+        let en_doc = doc("java", "Returns the `中` value.");
+        assert_eq!(p.append_hover(&en_doc).as_deref(), Some("返回字符 `中` 值"));
+        assert_eq!(host.requests().len(), 1);
+
+        let d2 = doc("java", "Uses `foo()` and `bar()`.");
+        let p2 = Prepared::new(&d2).unwrap();
+        assert_eq!(
+            p2.restore("使用 [[ TT_0 ]] 和 [[TT_1]]。").as_deref(),
+            Some("使用 `foo()` 和 `bar()`。")
+        );
+        let d3 = doc("java", "Uses `foo()`.");
+        assert!(
+            Prepared::new(&d3)
+                .unwrap()
+                .restore("使用 [[ TT_0 ]] 和 [[ TT_0 ]]")
+                .is_none()
+        );
+        assert!(Prepared::new(&d3).unwrap().restore("使用 [[ TT_1 ]]").is_none());
     }
 }
