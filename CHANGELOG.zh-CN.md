@@ -1,3 +1,10 @@
+## 0.2.4（适配 OpenIDEA v0.1.60 / API 1.23）
+
+- 新增源码注释悬停翻译（`HoverProvider::hover`）：悬停在注释块内时零网络延迟展示译文卡片，并在注释前代码区域准确避让不误触。
+- 新增 `editor-focused` 与 `file-saved` 单批后台预翻译（新增设置项 `hoverCommentTranslation`，默认 `auto-free` 仅对免费引擎自动预翻译，另可选 `auto-all` / `cached-only` / `off`），实现首次悬停源码外语注释即可直接查看译文。
+- 修复 `translate-doc` 忽略 `hover-actions`「翻译此注释」及行内标注传入参数的问题：即使光标不在注释内也能正常翻译、弹出浮动译文卡片并写入干净缓存。
+- 扩展 `extract_all_comments` 与 `extract_comment_block_strictly_at`，补充支持行尾注释（`//`、`#`、`--`）、HTML `<!-- -->` 注释与 Python 三引号文档注释。
+
 ## 0.2.3（适配 OpenIDEA v0.1.60 / API 1.23）
 
 - 为右键翻译弹窗（`translation-popup`）新增基于 `editor.visible_lines()` 与选区行列的九宫格动态避让定位，自动避开当前选中文本与左侧边栏。

@@ -1,3 +1,10 @@
+## 0.2.4 (OpenIDEA v0.1.60 / API 1.23)
+
+- Added source code comment translation on hover (`HoverProvider::hover`): hovering inside a comment block displays cached comment translations with zero network delay without triggering on code before trailing comments.
+- Added single-batch comment pre-translation on `editor-focused` and `file-saved` events (configured via `hoverCommentTranslation`: `auto-free` default, `auto-all`, `cached-only`, or `off`) so foreign-language comments show translations immediately on first hover without risking paid/LLM quota.
+- Fixed `translate-doc` to accept `hover-actions` and inline decoration arguments even when the editor caret is outside the comment, display the floating translation popup, and store clean tag-restored entries in cache.
+- Expanded `extract_all_comments` and `extract_comment_block_strictly_at` to cover trailing line comments (`//`, `#`, `--`), HTML `<!-- -->`, and Python triple-quoted docstrings (`"""..."""`, `'''...'''`).
+
 ## 0.2.3 (OpenIDEA v0.1.60 / API 1.23)
 
 - Added selection-aware dynamic 9-grid overlay placement (`compute_popup_anchor`) using `editor.visible_lines()` and selection line/column so `translation-popup` avoids covering the selected text and left sidebar.
