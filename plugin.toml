@@ -157,7 +157,7 @@ title = "Quick Translate"
 web = "web/index.html"
 width = 680
 height = 520
-popup = true
+modeless = true
 
 [[contributes.dialogs]]
 id = "word-of-the-day"
@@ -165,7 +165,7 @@ title = "Word of the Day"
 web = "web/index.html"
 width = 560
 height = 420
-popup = true
+modeless = true
 
 [[contributes.runAnything]]
 prefix = "tr"

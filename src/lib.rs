@@ -31,7 +31,7 @@ use openidea_plugin::hover::{Document as HoverDocument, Hover, HoverProvider};
 use openidea_plugin::language_features::{Document as LangDocument, HoverAction, HoverActions};
 use openidea_plugin::providers::{CodeAction, Document as ProviderDocument, Providers};
 use openidea_plugin::search::{SearchItem, SearchPage, SearchProvider, SearchTarget};
-use openidea_plugin::views::{TabPlacement, View, ViewEvent, Viewport, Views, WebTab};
+use openidea_plugin::views::{TabBadge, TabPlacement, View, ViewEvent, Viewport, Views, WebTab};
 use openidea_plugin::{
     ActionableDecoration, CardAction, ContentAction, ContentDiff, ContentTab, ContentTabAction,
     ContentTabReply, Context, DecorationColors, Error, Event, EventKind, FileDialog, FileFilter,
@@ -122,6 +122,24 @@ impl TranslationPlugin {
         }
     }
 
+    fn short_lang_badge(lang: &str) -> String {
+        lang.trim()
+            .split(['-', '_'])
+            .next()
+            .unwrap_or("")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(4)
+            .collect::<String>()
+            .to_ascii_uppercase()
+    }
+
+    fn sync_doc_tab_badge(&self, tone: TabBadge, text: Option<&str>, tooltip: Option<&str>) {
+        for key in &self.open_doc_tabs {
+            let _ = host::set_web_tab_badge(VIEW_DOC_TAB, key, tone, text, tooltip);
+        }
+    }
+
     fn open_editor_tab(&mut self, tab: &str, cfg: &TranslationConfig) -> Result<(), Error> {
         let norm_tab = match tab.trim() {
             "document" | "wordbook" | "history" | "engines" => tab.trim(),
@@ -136,6 +154,23 @@ impl TranslationPlugin {
         let was_open = self.open_doc_tabs.iter().any(|k| k == &key);
         if !was_open {
             self.open_doc_tabs.push(key.clone());
+        }
+        if let Some(target_lang) = self
+            .last_doc_result
+            .as_ref()
+            .and_then(|v| v.get("targetLang").and_then(Value::as_str))
+        {
+            let short = Self::short_lang_badge(target_lang);
+            let tooltip = if cfg.is_zh() {
+                format!("文档已翻译 ({target_lang})")
+            } else {
+                format!("Document translated ({target_lang})")
+            };
+            self.sync_doc_tab_badge(
+                TabBadge::Success,
+                (!short.is_empty()).then_some(short.as_str()),
+                Some(&tooltip),
+            );
         }
         let mut cfg_copy = cfg.clone();
         if was_open {
@@ -1200,31 +1235,19 @@ impl TranslationPlugin {
         Ok(res)
     }
 
-    fn handle_translate_document(
+    fn translate_document_inner(
         &mut self,
-        ctx: &Invocation,
+        text: &str,
+        lang: &str,
+        is_ipynb: bool,
+        is_markdown: bool,
         cfg: &TranslationConfig,
-    ) -> Result<Option<String>, Error> {
-        let editor = ctx
-            .editor()
-            .ok_or_else(|| Error::Invalid("No text editor is focused".into()))?;
-        let doc = editor.document()?;
-        let path = editor.path();
-        let lang = editor.language();
-        if doc.text.trim().is_empty() {
-            return Err(Error::Invalid("The active document is empty".into()));
-        }
-
-        let is_ipynb = path.to_ascii_lowercase().ends_with(".ipynb");
-        let is_markdown = lang.eq_ignore_ascii_case("markdown")
-            || path.to_ascii_lowercase().ends_with(".md")
-            || path.to_ascii_lowercase().ends_with(".mdx");
-
+    ) -> Result<(String, String, String), Error> {
         let mut resolved_src = cfg.source_language.clone();
         let mut resolved_tgt = cfg.target_language.clone();
 
         let translated_buf = if is_ipynb {
-            let cells = extract_ipynb_markdown_cells(&doc.text).map_err(Error::Invalid)?;
+            let cells = extract_ipynb_markdown_cells(text).map_err(Error::Invalid)?;
             if cells.is_empty() {
                 return Err(Error::Invalid(
                     "No Markdown or raw cells found in .ipynb notebook".into(),
@@ -1267,14 +1290,14 @@ impl TranslationPlugin {
             }
             task.report(total, Some(total), None);
             apply_ipynb_translations(
-                &doc.text,
+                text,
                 &replacements,
                 cfg.doc_bilingual_mode,
                 cfg.fold_original_in_doc,
             )
             .map_err(Error::Failed)?
         } else {
-            let chunks = chunk_document_for_translation(&doc.text, &lang, 1_800);
+            let chunks = chunk_document_for_translation(text, lang, 1_800);
             let translatable_count = chunks
                 .iter()
                 .filter(|c| c.translatable && !c.text.trim().is_empty())
@@ -1288,7 +1311,7 @@ impl TranslationPlugin {
                 true,
             );
 
-            let mut out_buf = String::with_capacity(doc.text.len());
+            let mut out_buf = String::with_capacity(text.len());
             let mut done = 0u32;
 
             for chunk in chunks {
@@ -1326,6 +1349,56 @@ impl TranslationPlugin {
             }
             out_buf
         };
+
+        Ok((translated_buf, resolved_src, resolved_tgt))
+    }
+
+    fn handle_translate_document(
+        &mut self,
+        ctx: &Invocation,
+        cfg: &TranslationConfig,
+    ) -> Result<Option<String>, Error> {
+        let editor = ctx
+            .editor()
+            .ok_or_else(|| Error::Invalid("No text editor is focused".into()))?;
+        let doc = editor.document()?;
+        let path = editor.path();
+        let lang = editor.language();
+        if doc.text.trim().is_empty() {
+            return Err(Error::Invalid("The active document is empty".into()));
+        }
+
+        let is_ipynb = path.to_ascii_lowercase().ends_with(".ipynb");
+        let is_markdown = lang.eq_ignore_ascii_case("markdown")
+            || path.to_ascii_lowercase().ends_with(".md")
+            || path.to_ascii_lowercase().ends_with(".mdx");
+
+        self.sync_doc_tab_badge(
+            TabBadge::Accent,
+            None,
+            Some(if cfg.is_zh() {
+                "正在翻译文档…"
+            } else {
+                "Translating document..."
+            }),
+        );
+
+        let (translated_buf, resolved_src, resolved_tgt) =
+            match self.translate_document_inner(&doc.text, &lang, is_ipynb, is_markdown, cfg) {
+                Ok(ok) => ok,
+                Err(err) => {
+                    self.sync_doc_tab_badge(
+                        TabBadge::Danger,
+                        None,
+                        Some(if cfg.is_zh() {
+                            "文档翻译失败"
+                        } else {
+                            "Document translation failed"
+                        }),
+                    );
+                    return Err(err);
+                }
+            };
 
         let base_name = path
             .rsplit(['/', '\\'])
@@ -1391,6 +1464,17 @@ impl TranslationPlugin {
             let _ = host::open_content_tab(&tab);
         }
 
+        let short_tgt = Self::short_lang_badge(&resolved_tgt);
+        let done_tooltip = if zh {
+            format!("已完成文档翻译 ({resolved_tgt})")
+        } else {
+            format!("Translated document ({resolved_tgt})")
+        };
+        self.sync_doc_tab_badge(
+            TabBadge::Success,
+            (!short_tgt.is_empty()).then_some(short_tgt.as_str()),
+            Some(&done_tooltip),
+        );
         self.broadcast_view_and_tabs(&doc_payload_str);
         Ok(if !cfg.open_doc_preview_tab {
             Some(if zh {
@@ -4726,5 +4810,55 @@ mod tests {
             &host.invocation(),
         );
         assert!(host.requests().is_empty());
+    }
+
+    #[test]
+    fn api_124_modeless_dialogs_and_doc_tab_badge() {
+        let manifest = include_str!("../plugin.toml");
+        assert!(
+            manifest.contains("id = \"quick-translate\"")
+                && manifest.contains("id = \"word-of-the-day\"")
+                && manifest.contains("modeless = true")
+                && !manifest.contains("popup = true"),
+            "quick-translate and word-of-the-day dialogs must declare modeless = true without popup = true"
+        );
+
+        let host = setup_host();
+        host.on_fetch(|_| {
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: ms_resp("你好，世界"),
+            })
+        });
+        host.open_editor("/proj/README.md", "markdown", "# Hello world\n", &[(0, 0, 0, 0)]);
+
+        let mut plugin = TranslationPlugin::default();
+        plugin.activate(&host.context("ruyimg.translation")).unwrap();
+        let inv = host.invocation();
+
+        plugin.run_command("open-in-tab", &inv, Some("document")).unwrap();
+        plugin.run_command("translate-document", &inv, None).unwrap();
+        assert_eq!(
+            host.web_tab_badge_texts()
+                .get(&(VIEW_DOC_TAB.to_owned(), "main".to_owned()))
+                .map(String::as_str),
+            Some("ZH")
+        );
+
+        // Failing translation sets Danger status dot (clears previous pill text and sets TabBadge::Danger).
+        host.on_fetch(|_| Err(Error::Failed("network down".into())));
+        host.open_editor("/proj/notes.md", "markdown", "Retry text\n", &[(0, 0, 0, 0)]);
+        assert!(plugin.run_command("translate-document", &inv, None).is_err());
+        assert!(
+            !host
+                .web_tab_badge_texts()
+                .contains_key(&(VIEW_DOC_TAB.to_owned(), "main".to_owned()))
+        );
+        let tabs = host.web_tabs();
+        let tab = tabs
+            .get(&(VIEW_DOC_TAB.to_owned(), "main".to_owned()))
+            .unwrap();
+        assert_eq!(tab.badge, Some(TabBadge::Danger));
     }
 }
