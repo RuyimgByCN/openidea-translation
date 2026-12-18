@@ -1,3 +1,8 @@
+## 0.3.2 (OpenIDEA v0.1.61 / API 1.24)
+
+- Fixed a UTF-8 char-boundary panic in `find_trailing_comment_start` (`src/text_proc.rs`) when scanning lines containing multibyte characters such as fullwidth `＊` or CJK symbols outside comments (contributed by `@shihuili1218` in #3).
+- Includes all `0.3.1` API 1.24 modeless dialog, Document Translation WebTab badge, and scheduled Word of the Day improvements.
+
 ## 0.3.1 (OpenIDEA v0.1.61 / API 1.24)
 
 - Switched **Quick Translate** (`quick-translate`) and **Word of the Day** (`word-of-the-day`) dialogs to non-blocking `modeless = true` dialogs.

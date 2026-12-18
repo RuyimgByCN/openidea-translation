@@ -1320,6 +1320,10 @@ mod tests {
         let trailing = comments.iter().find(|c| c.start_line == 1).unwrap();
         assert_eq!(trailing.raw_text, "// 已检查");
         assert_eq!(trailing.range.start, Position::new(1, 15));
+
+        let fullwidth_regex = "  return caption.textContent.replace(/^[\\s*＊]+|[\\s:：*＊]+$/g, '');";
+        assert!(extract_all_comments(fullwidth_regex, 50).is_empty());
+        assert!(extract_comment_block_strictly_at(fullwidth_regex, Position::new(0, 46)).is_none());
     }
 
     #[test]

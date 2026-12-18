@@ -1,3 +1,8 @@
+## 0.3.2（适配 OpenIDEA v0.1.61 / API 1.24）
+
+- 修复行尾注释扫描 `find_trailing_comment_start`（`src/text_proc.rs`）在遇到全角 `＊` 或中文等多字节字符时按字节切片导致的 UTF-8 边界崩溃（感谢 `@shihuili1218` 贡献 #3）。
+- 完整包含 `0.3.1` 的 API 1.24 非模态弹窗、文档翻译 WebTab 状态徽章与定时每日一词提醒改进。
+
 ## 0.3.1（适配 OpenIDEA v0.1.61 / API 1.24）
 
 - 将「快捷翻译」（`quick-translate`）与「每日一词」（`word-of-the-day`）弹窗切换为非模态窗口（`modeless = true`）。
