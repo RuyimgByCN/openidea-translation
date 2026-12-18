@@ -168,6 +168,7 @@ pub struct TranslationConfig {
     pub fold_original_in_doc: bool,
     pub open_doc_preview_tab: bool,
     pub preserve_inline_tags_in_doc: bool,
+    pub hover_comment_translation: String,
 
     pub openai_base_url: String,
     pub openai_model: String,
@@ -264,6 +265,7 @@ pub struct ConfigSnapshot {
     pub fold_original_in_doc: bool,
     pub open_doc_preview_tab: bool,
     pub preserve_inline_tags_in_doc: bool,
+    pub hover_comment_translation: String,
     pub tts_engine: String,
     pub tts_accent: String,
     pub edge_voice: String,
@@ -401,6 +403,11 @@ impl TranslationConfig {
         let open_doc_preview_tab = host::setting_bool("openDocPreviewTab").unwrap_or(true);
         let preserve_inline_tags_in_doc =
             host::setting_bool("preserveInlineTagsInDoc").unwrap_or(true);
+        let hover_comment_translation = setting_enum(
+            "hoverCommentTranslation",
+            &["auto-free", "auto-all", "cached-only", "off"],
+            "auto-free",
+        );
 
         let openai_base_url =
             setting_string_nonempty("openaiBaseUrl", "https://api.openai.com/v1");
@@ -532,6 +539,7 @@ impl TranslationConfig {
             fold_original_in_doc,
             open_doc_preview_tab,
             preserve_inline_tags_in_doc,
+            hover_comment_translation,
             openai_base_url,
             openai_model,
             openai_temperature,
@@ -719,6 +727,7 @@ impl TranslationConfig {
             fold_original_in_doc: self.fold_original_in_doc,
             open_doc_preview_tab: self.open_doc_preview_tab,
             preserve_inline_tags_in_doc: self.preserve_inline_tags_in_doc,
+            hover_comment_translation: self.hover_comment_translation.clone(),
             tts_engine: self.tts_engine.as_str().to_owned(),
             tts_accent: self.tts_accent.clone(),
             edge_voice: self.edge_voice.clone(),

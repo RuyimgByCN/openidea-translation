@@ -630,7 +630,7 @@ fn line_byte_ranges(text: &str) -> Vec<(usize, usize)> {
     ranges
 }
 
-fn strip_comment_decorators(raw: &str) -> String {
+pub fn strip_comment_decorators(raw: &str) -> String {
     let mut lines = Vec::new();
     for line in raw.lines() {
         let mut t = line.trim();
@@ -710,15 +710,71 @@ fn line_prefix_kind(trimmed: &str) -> Option<&'static str> {
     }
 }
 
-/// Finds the contiguous comment / doc comment block surrounding `pos`.
-pub fn extract_comment_block_at(text: &str, pos: Position) -> Option<CommentBlock> {
-    let lines = line_byte_ranges(text);
-    if lines.is_empty() {
-        return None;
+fn find_trailing_comment_start(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut in_backtick = false;
+    let mut escaped = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if (in_single || in_double) && b == b'\\' {
+            escaped = true;
+            i += 1;
+            continue;
+        }
+        if !in_double && !in_backtick && b == b'\'' {
+            in_single = !in_single;
+            i += 1;
+            continue;
+        }
+        if !in_single && !in_backtick && b == b'"' {
+            in_double = !in_double;
+            i += 1;
+            continue;
+        }
+        if !in_single && !in_double && b == b'`' {
+            in_backtick = !in_backtick;
+            i += 1;
+            continue;
+        }
+        if !in_single && !in_double && !in_backtick {
+            let rest = &line[i..];
+            if rest.starts_with("///") || rest.starts_with("//") {
+                if i > 0 && bytes[i - 1] == b':' {
+                    i += 2;
+                    continue;
+                }
+                return Some(i);
+            }
+            if (rest.starts_with("# ") || rest.starts_with("-- "))
+                && (i == 0 || bytes[i - 1].is_ascii_whitespace())
+            {
+                return Some(i);
+            }
+        }
+        i += 1;
     }
-    let target_line = (pos.line as usize).min(lines.len().saturating_sub(1));
+    None
+}
 
-    let caret_off = safe_offset(text, pos).unwrap_or(lines[target_line].0);
+fn find_block_comment_at(
+    text: &str,
+    lines: &[(usize, usize)],
+    target_line: usize,
+    caret_off: usize,
+    strict_caret: bool,
+) -> Option<CommentBlock> {
+    let line_start = lines[target_line].0;
+    let line_end = lines[target_line].1;
+    let mut line_fallback: Option<CommentBlock> = None;
+
     for (open, close) in [("/*", "*/"), ("<!--", "-->"), ("\"\"\"", "\"\"\""), ("'''", "'''")] {
         let mut search_from = 0usize;
         while let Some(rel_open) = text[search_from..].find(open) {
@@ -726,22 +782,27 @@ pub fn extract_comment_block_at(text: &str, pos: Position) -> Option<CommentBloc
             let after_open = abs_open + open.len();
             if let Some(rel_close) = text[after_open..].find(close) {
                 let abs_close = after_open + rel_close + close.len();
-                let line_start = lines[target_line].0;
-                let line_end = lines[target_line].1;
-                if abs_open <= line_end && abs_close >= line_start && abs_open <= caret_off.max(line_end)
-                {
+                let contains_caret = abs_open <= caret_off && caret_off <= abs_close;
+                let touches_line = abs_open <= line_end && abs_close >= line_start;
+                if contains_caret || (!strict_caret && touches_line) {
                     let raw = text[abs_open..abs_close].to_owned();
                     let clean = strip_comment_decorators(&raw);
                     if !clean.is_empty() {
                         let start_pos = position(text, abs_open);
                         let end_pos = position(text, abs_close);
-                        return Some(CommentBlock {
+                        let block = CommentBlock {
                             start_line: start_pos.line,
                             end_line: end_pos.line,
                             range: Range::new(start_pos, end_pos),
                             raw_text: raw,
                             clean_text: clean,
-                        });
+                        };
+                        if contains_caret {
+                            return Some(block);
+                        }
+                        if line_fallback.is_none() {
+                            line_fallback = Some(block);
+                        }
                     }
                 }
                 search_from = abs_close;
@@ -749,6 +810,34 @@ pub fn extract_comment_block_at(text: &str, pos: Position) -> Option<CommentBloc
                 break;
             }
         }
+    }
+    if strict_caret { None } else { line_fallback }
+}
+
+/// Finds the contiguous comment / doc comment block surrounding `pos`.
+pub fn extract_comment_block_at(text: &str, pos: Position) -> Option<CommentBlock> {
+    extract_comment_block_impl(text, pos, false)
+}
+
+/// Finds the comment / doc comment block strictly containing `pos` (used for hover).
+pub fn extract_comment_block_strictly_at(text: &str, pos: Position) -> Option<CommentBlock> {
+    extract_comment_block_impl(text, pos, true)
+}
+
+fn extract_comment_block_impl(
+    text: &str,
+    pos: Position,
+    strict_caret: bool,
+) -> Option<CommentBlock> {
+    let lines = line_byte_ranges(text);
+    if lines.is_empty() {
+        return None;
+    }
+    let target_line = (pos.line as usize).min(lines.len().saturating_sub(1));
+    let caret_off = safe_offset(text, pos).unwrap_or(lines[target_line].0);
+
+    if let Some(block) = find_block_comment_at(text, &lines, target_line, caret_off, strict_caret) {
+        return Some(block);
     }
 
     let cur_trimmed = text[lines[target_line].0..lines[target_line].1].trim();
@@ -787,10 +876,10 @@ pub fn extract_comment_block_at(text: &str, pos: Position) -> Option<CommentBloc
     }
 
     let line_slice = &text[lines[target_line].0..lines[target_line].1];
-    for marker in ["///", "//", "# ", "-- "] {
-        if let Some(idx) = line_slice.find(marker) {
-            let abs_start = lines[target_line].0 + idx;
-            let abs_end = lines[target_line].1;
+    if let Some(idx) = find_trailing_comment_start(line_slice) {
+        let abs_start = lines[target_line].0 + idx;
+        let abs_end = lines[target_line].1;
+        if !strict_caret || (abs_start <= caret_off && caret_off <= abs_end) {
             let raw = text[abs_start..abs_end].to_owned();
             let clean = strip_comment_decorators(&raw);
             if !clean.is_empty() {
@@ -818,19 +907,23 @@ pub fn extract_all_comments(text: &str, max_blocks: usize) -> Vec<CommentBlock> 
         let line = &text[lines[idx].0..lines[idx].1];
         let trimmed = line.trim();
 
-        if trimmed.starts_with("/*") {
+        let matched_delim = [("/*", "*/"), ("<!--", "-->"), ("\"\"\"", "\"\"\""), ("'''", "'''")]
+            .into_iter()
+            .find(|(open, _)| trimmed.starts_with(open));
+        if let Some((open, close)) = matched_delim {
             let start_line = idx;
-            let start_b = lines[idx].0 + line.find("/*").unwrap_or(0);
+            let open_rel = line.find(open).unwrap_or(0);
+            let start_b = lines[idx].0 + open_rel;
             let mut end_line = idx;
             let mut end_b = lines[idx].1;
-            if let Some(close_pos) = line[line.find("/*").unwrap_or(0) + 2..].find("*/") {
-                end_b = start_b + 2 + close_pos + 2;
+            if let Some(close_pos) = line[open_rel + open.len()..].find(close) {
+                end_b = start_b + open.len() + close_pos + close.len();
             } else {
                 while end_line + 1 < lines.len() {
                     end_line += 1;
                     let next_line = &text[lines[end_line].0..lines[end_line].1];
-                    if let Some(c) = next_line.find("*/") {
-                        end_b = lines[end_line].0 + c + 2;
+                    if let Some(c) = next_line.find(close) {
+                        end_b = lines[end_line].0 + c + close.len();
                         break;
                     }
                     end_b = lines[end_line].1;
@@ -876,6 +969,22 @@ pub fn extract_all_comments(text: &str, max_blocks: usize) -> Vec<CommentBlock> 
             }
             idx += 1;
             continue;
+        }
+
+        if let Some(rel) = find_trailing_comment_start(line) {
+            let start_b = lines[idx].0 + rel;
+            let end_b = lines[idx].1;
+            let raw = text[start_b..end_b].to_owned();
+            let clean = strip_comment_decorators(&raw);
+            if clean.chars().any(|c| c.is_alphanumeric() || is_cjk_char(c)) {
+                blocks.push(CommentBlock {
+                    start_line: idx as u32,
+                    end_line: idx as u32,
+                    range: Range::new(position(text, start_b), position(text, end_b)),
+                    raw_text: raw,
+                    clean_text: clean,
+                });
+            }
         }
 
         idx += 1;
@@ -1202,6 +1311,25 @@ mod tests {
 
         let all = extract_all_comments(src, 50);
         assert_eq!(all.len(), 2);
+    }
+
+    #[test]
+    fn strict_hover_and_all_comments_support_trailing_html_and_python_docstrings() {
+        let src = "let url = \"https://example.com\"; // Retry on transient failure\n<!-- Header section -->\n\"\"\"Loads user configuration.\"\"\"\n/* one */ code /* two */\n";
+        assert!(extract_comment_block_strictly_at(src, Position::new(0, 4)).is_none());
+        let trailing = extract_comment_block_strictly_at(src, Position::new(0, 40)).unwrap();
+        assert_eq!(trailing.clean_text, "Retry on transient failure");
+
+        let second = extract_comment_block_strictly_at(src, Position::new(3, 18)).unwrap();
+        assert_eq!(second.clean_text, "two");
+        assert!(extract_comment_block_strictly_at(src, Position::new(3, 11)).is_none());
+
+        let all = extract_all_comments(src, 50);
+        assert_eq!(all.len(), 4);
+        assert_eq!(all[0].clean_text, "Retry on transient failure");
+        assert_eq!(all[1].clean_text, "Header section");
+        assert_eq!(all[2].clean_text, "Loads user configuration.");
+        assert_eq!(all[3].clean_text, "one");
     }
 
     #[test]

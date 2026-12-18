@@ -7,20 +7,23 @@ pub mod tts;
 
 use crate::config::{ConfigSnapshot, EngineId, TranslationConfig, TtsEngineId};
 use crate::engines::{TranslationResult, translate_with_engine_mode, unix_millis_now};
-use crate::languages::{LANGUAGES, display_name, resolve_lang_pair_with_strategy};
+use crate::languages::{
+    LANGUAGES, detect_script_language, display_name, resolve_lang_pair_with_strategy,
+};
 use crate::storage::{
     CacheEntry, HistoryItem, WordBookEntry, delete_wordbook_tag, export_wordbook, find_wordbook,
     import_wordbook_text, load_cache, load_history, load_wordbook, lookup_cache_by_term,
-    lookup_cache_with_ttl, pick_word_of_the_day, prune_expired_cache, record_history,
-    rename_wordbook_tag, save_json, save_wordbook, store_cache_entry_with_mode,
+    lookup_cache_with_ttl, lookup_comment_cache, pick_word_of_the_day, prune_expired_cache,
+    record_history, rename_wordbook_tag, save_json, save_wordbook, store_cache_entry_with_mode,
     upsert_wordbook_entry,
 };
 use crate::text_proc::{
     CommentBlock, ExtractedTarget, apply_ignore_regexp, apply_ipynb_translations,
     chunk_document_for_translation, extract_all_comments, extract_comment_block_at,
-    extract_editor_target_with_options, extract_ipynb_markdown_cells,
-    generate_replace_candidates_ext, preserve_format_wrapper, protect_inline_tags,
-    restore_inline_tags, split_identifier_with_separators,
+    extract_comment_block_strictly_at, extract_editor_target_with_options,
+    extract_ipynb_markdown_cells, generate_replace_candidates_ext, preserve_format_wrapper,
+    protect_inline_tags, restore_inline_tags, split_identifier_with_separators,
+    strip_comment_decorators,
 };
 use crate::tts::{PendingEdgeTts, TtsSynthesis};
 use openidea_plugin::hover::{Document as HoverDocument, Hover, HoverProvider};
@@ -105,6 +108,8 @@ pub struct TranslationPlugin {
     popup_anchor: Option<&'static str>,
     open_doc_tabs: Vec<String>,
     last_doc_result: Option<Value>,
+    pretranslated_files: HashMap<String, u64>,
+    pretranslate_failed_until_ms: u64,
 }
 
 impl TranslationPlugin {
@@ -812,26 +817,64 @@ impl TranslationPlugin {
         &mut self,
         ctx: &Invocation,
         cfg: &TranslationConfig,
+        arg: Option<&str>,
     ) -> Result<Option<String>, Error> {
-        let editor = ctx
-            .editor()
-            .ok_or_else(|| Error::Invalid("No text editor is focused".into()))?;
-        let doc = editor.document()?;
-        let selections = editor.selections()?;
-        let sel = selections.first().copied().unwrap_or_default();
-
-        let (raw, clean, range) = if let Some(block) = extract_comment_block_at(&doc.text, sel.start) {
-            (block.raw_text, block.clean_text, block.range)
-        } else if !sel.is_empty() {
-            let text = doc
-                .text_in(sel)
-                .ok_or_else(|| Error::Invalid("Invalid selection range".into()))?
-                .to_owned();
-            (text.clone(), text, sel)
+        let editor_opt = ctx.editor();
+        let mut parsed_arg_line: Option<(u32, u32)> = None;
+        let (raw, clean, range, doc_version) = if let Some(arg_str) = arg.map(str::trim).filter(|s| !s.is_empty()) {
+            let raw_text = if let Ok(v) = serde_json::from_str::<Value>(arg_str)
+                && let Some(r) = v.get("raw").and_then(Value::as_str)
+            {
+                let start_l = v.get("startLine").and_then(Value::as_u64).unwrap_or(0) as u32;
+                let end_l = v.get("endLine").and_then(Value::as_u64).unwrap_or(u64::from(start_l)) as u32;
+                parsed_arg_line = Some((start_l, end_l));
+                r.to_owned()
+            } else {
+                arg_str.to_owned()
+            };
+            let clean_text = {
+                let stripped = strip_comment_decorators(&raw_text);
+                if stripped.is_empty() {
+                    raw_text.trim().to_owned()
+                } else {
+                    stripped
+                }
+            };
+            let (sl, el) = parsed_arg_line.unwrap_or((0, 0));
+            let doc_info = editor_opt.as_ref().and_then(|ed| ed.document().ok());
+            let version = doc_info.as_ref().map_or(0, |d| d.version);
+            let rng = doc_info
+                .as_ref()
+                .and_then(|d| extract_comment_block_at(&d.text, Position::new(sl, 0)))
+                .map_or_else(
+                    || Range::new(Position::new(sl, 0), Position::new(el, 0)),
+                    |b| b.range,
+                );
+            (raw_text, clean_text, rng, version)
         } else {
-            return Err(Error::Invalid(
-                "Place the cursor inside a comment/doc block or select documentation text".into(),
-            ));
+            let editor = editor_opt
+                .as_ref()
+                .ok_or_else(|| Error::Invalid("No text editor is focused".into()))?;
+            let doc = editor.document()?;
+            let selections = editor.selections()?;
+            let sel = selections.first().copied().unwrap_or_default();
+
+            let (raw_text, clean_text, rng) =
+                if let Some(block) = extract_comment_block_at(&doc.text, sel.start) {
+                    (block.raw_text, block.clean_text, block.range)
+                } else if !sel.is_empty() {
+                    let text = doc
+                        .text_in(sel)
+                        .ok_or_else(|| Error::Invalid("Invalid selection range".into()))?
+                        .to_owned();
+                    (text.clone(), text, sel)
+                } else {
+                    return Err(Error::Invalid(
+                        "Place the cursor inside a comment/doc block or select documentation text"
+                            .into(),
+                    ));
+                };
+            (raw_text, clean_text, rng, doc.version)
         };
 
         let cleaned = apply_ignore_regexp(&clean, &cfg.ignore_regexp);
@@ -858,15 +901,45 @@ impl TranslationPlugin {
             res.translation = restore_inline_tags(&res.translation, &prot.tags);
             res.query_text = cleaned.clone();
         }
+        if cfg.cache_enabled && query != cleaned {
+            let last_tgt = config::last_target_language();
+            let (resolved_src, resolved_tgt) = resolve_lang_pair_with_strategy(
+                &cleaned,
+                &cfg.source_language,
+                &cfg.target_language,
+                &cfg.primary_language,
+                &cfg.secondary_language,
+                &cfg.target_language_selection,
+                last_tgt.as_deref(),
+            );
+            let mut clean_res = res.clone();
+            clean_res.original_text = raw.clone();
+            clean_res.query_text = cleaned.clone();
+            store_cache_entry_with_mode(
+                &mut self.cache,
+                cfg.engine.as_str(),
+                &resolved_src,
+                &resolved_tgt,
+                "doc",
+                &clean_res,
+            );
+        }
 
-        self.last_target = Some(TargetContext {
-            path: editor.path(),
-            range,
-            version: doc.version,
-        });
+        let editor_path = editor_opt
+            .as_ref()
+            .map_or_else(|| "comment".to_owned(), TextEditor::path);
+        if editor_opt.is_some() {
+            self.last_target = Some(TargetContext {
+                path: editor_path.clone(),
+                range,
+                version: doc_version,
+            });
+        }
 
+        let anchor = compute_popup_anchor(editor_opt.as_ref(), Some(range));
         let _ = host::reveal_view(VIEW);
         self.post_result_to_view(&res, cfg);
+        self.show_translation_popup(&res, anchor);
         let _ = host::post_view_message(
             VIEW,
             &json!({
@@ -886,7 +959,7 @@ impl TranslationPlugin {
                 res.translation.clone()
             };
             let _ = host::open_content_tab(&ContentTab {
-                key: format!("doc-comment:{}", editor.path()),
+                key: format!("doc-comment:{editor_path}"),
                 title: if cfg.is_zh() { "文档注释译文".into() } else { "Doc Comment Translation".into() },
                 file_name: Some("doc-comment.md".into()),
                 language: Some("markdown".into()),
@@ -994,7 +1067,17 @@ impl TranslationPlugin {
                             label: if zh { "详细翻译" } else { "Translate Doc" }.into(),
                             tooltip: None,
                             command: "translate-doc".into(),
-                            argument: None,
+                            argument: blocks
+                                .iter()
+                                .find(|b| b.start_line == item.start_line)
+                                .map(|b| {
+                                    json!({
+                                        "raw": b.raw_text,
+                                        "startLine": b.start_line,
+                                        "endLine": b.end_line,
+                                    })
+                                    .to_string()
+                                }),
                         },
                         CardAction {
                             icon: None,
@@ -1570,6 +1653,8 @@ impl Plugin for TranslationPlugin {
         let _ = host::subscribe(EventKind::ContentTabAction);
         let _ = host::subscribe(EventKind::WebsocketReady);
         let _ = host::subscribe(EventKind::CaretMoved);
+        let _ = host::subscribe(EventKind::EditorFocused);
+        let _ = host::subscribe(EventKind::FileSaved);
         let _ = host::subscribe(EventKind::ProjectClosed);
         refresh_status_menu(&cfg);
         self.update_wordbook_badge(load_wordbook().len());
@@ -1598,7 +1683,7 @@ impl Plugin for TranslationPlugin {
             "translate-and-replace" => self.handle_replace_command(ctx, &cfg),
             "translate-and-copy" => self.handle_translate_and_copy(ctx, &cfg),
             "translate-with-engine" => self.handle_translate_with_engine(ctx, &cfg, arg),
-            "translate-doc" => self.handle_translate_doc_command(ctx, &cfg),
+            "translate-doc" => self.handle_translate_doc_command(ctx, &cfg, arg),
             "toggle-doc-annotations" => self.handle_toggle_doc_annotations(ctx, &cfg),
             "translate-document" => self.handle_translate_document(ctx, &cfg),
             "quick-translate" => self.handle_quick_translate(ctx, &cfg),
@@ -1905,9 +1990,18 @@ impl Plugin for TranslationPlugin {
                         }
                     }
                 }
+                Event::EditorFocused(Some(path)) | Event::FileSaved(path) => {
+                    let cfg = TranslationConfig::load();
+                    if let Some(editor) = ctx.editor()
+                        && editor.path() == *path
+                    {
+                        self.pretranslate_editor_comments(&editor, &cfg);
+                    }
+                }
                 Event::ProjectClosed(_) => {
                     self.annotated_files.clear();
                     self.content_tab_sources.clear();
+                    self.pretranslated_files.clear();
                     if self.popup_visible {
                         self.set_popup_visible(false);
                     }
@@ -1919,6 +2013,8 @@ impl Plugin for TranslationPlugin {
                         }
                     } else if kind == "settings-changed" {
                         config::clear_overrides_for_changed_keys(data);
+                        self.pretranslated_files.clear();
+                        self.pretranslate_failed_until_ms = 0;
                         let cfg = TranslationConfig::load();
                         refresh_status_menu(&cfg);
                         self.post_config_only(&cfg);
@@ -2793,7 +2889,7 @@ impl TranslationPlugin {
                 );
             }
             "doc-translate-selection" => {
-                if let Err(err) = self.handle_translate_doc_command(ctx, &cfg) {
+                if let Err(err) = self.handle_translate_doc_command(ctx, &cfg, None) {
                     self.post_error_to_view(op, &err);
                 }
             }
@@ -2953,6 +3049,26 @@ impl HoverProvider for TranslationPlugin {
         if !cfg.show_hover_translation {
             return None;
         }
+        self.ensure_cache(cfg.cache_ttl_hours);
+
+        if cfg.hover_comment_translation != "off"
+            && let Some(block) = extract_comment_block_strictly_at(&doc.text, at)
+        {
+            let cleaned = apply_ignore_regexp(&block.clean_text, &cfg.ignore_regexp);
+            if let Some(cached) = lookup_comment_cache(&self.cache, &cleaned, &block.raw_text) {
+                let title = if cfg.is_zh() {
+                    "注释翻译"
+                } else {
+                    "Comment Translation"
+                };
+                let md = format!(
+                    "**{title}** · *{}*\n\n{}",
+                    cached.engine, cached.translation
+                );
+                return Some(Hover::new(md).range(block.range));
+            }
+        }
+
         let target = extract_editor_target_with_options(
             &doc.text,
             Range::new(at, at),
@@ -2961,7 +3077,6 @@ impl HoverProvider for TranslationPlugin {
             &cfg.separators,
             &cfg.ignore_regexp,
         )?;
-        self.ensure_cache(cfg.cache_ttl_hours);
         let wordbook = load_wordbook();
         let split_opt = if target.was_split {
             Some(target.query_text.as_str())
@@ -3240,7 +3355,7 @@ impl SearchProvider for TranslationPlugin {
 
 impl HoverActions for TranslationPlugin {
     fn hover_actions(&mut self, doc: &LangDocument) -> Vec<HoverAction> {
-        let blocks = extract_all_comments(&doc.text, 40);
+        let blocks = extract_all_comments(&doc.text, 60);
         let cfg = TranslationConfig::load();
         let label = if cfg.is_zh() {
             "翻译此注释"
@@ -3249,19 +3364,27 @@ impl HoverActions for TranslationPlugin {
         };
         blocks
             .into_iter()
-            .map(|b| HoverAction {
-                line: b.start_line,
-                start_line: b.start_line,
-                end_line: b.end_line,
-                icon: Some("icons/translate.svg".to_owned()),
-                label: label.to_owned(),
-                tooltip: Some(if cfg.is_zh() {
-                    "使用 Translation 插件翻译当前注释/文档块".to_owned()
-                } else {
-                    "Translate this documentation/comment block".to_owned()
-                }),
-                command: "translate-doc".to_owned(),
-                argument: Some(b.raw_text),
+            .map(|b| {
+                let arg = json!({
+                    "raw": b.raw_text,
+                    "startLine": b.start_line,
+                    "endLine": b.end_line,
+                })
+                .to_string();
+                HoverAction {
+                    line: b.start_line,
+                    start_line: b.start_line,
+                    end_line: b.end_line,
+                    icon: Some("icons/translate.svg".to_owned()),
+                    label: label.to_owned(),
+                    tooltip: Some(if cfg.is_zh() {
+                        "使用 Translation 插件翻译当前注释/文档块".to_owned()
+                    } else {
+                        "Translate this documentation/comment block".to_owned()
+                    }),
+                    command: "translate-doc".to_owned(),
+                    argument: Some(arg),
+                }
             })
             .collect()
     }
@@ -3429,6 +3552,209 @@ fn truncate_label(s: &str, max_chars: usize) -> String {
         out.push_str("...");
     }
     out
+}
+
+fn fnv1a_64(parts: &[&str]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in parts {
+        for b in part.as_bytes() {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h ^= 0xff;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+fn should_auto_pretranslate_comments(cfg: &TranslationConfig) -> bool {
+    match cfg.hover_comment_translation.as_str() {
+        "auto-all" => true,
+        "auto-free" => {
+            (cfg.engine == EngineId::Microsoft && cfg.microsoft_mode == "edge-free")
+                || (cfg.engine == EngineId::Google && cfg.google_mode == "free")
+        }
+        _ => false,
+    }
+}
+
+fn comment_needs_pretranslation(cleaned: &str, cfg: &TranslationConfig) -> bool {
+    let trimmed = cleaned.trim();
+    let chars = trimmed.chars().count();
+    if !(3..=800).contains(&chars) {
+        return false;
+    }
+    if !trimmed
+        .chars()
+        .any(|c| c.is_alphabetic() || ('\u{4E00}'..='\u{9FFF}').contains(&c))
+    {
+        return false;
+    }
+    let resolved_tgt = if cfg.target_language == "auto" {
+        cfg.primary_language.as_str()
+    } else {
+        cfg.target_language.as_str()
+    };
+    let detected = detect_script_language(trimmed);
+    !detected.eq_ignore_ascii_case(resolved_tgt)
+}
+
+impl TranslationPlugin {
+    fn pretranslate_editor_comments(&mut self, editor: &TextEditor, cfg: &TranslationConfig) {
+        if !cfg.show_hover_translation
+            || !cfg.cache_enabled
+            || !should_auto_pretranslate_comments(cfg)
+        {
+            return;
+        }
+        let now = unix_millis_now();
+        if now < self.pretranslate_failed_until_ms {
+            return;
+        }
+        let Ok(doc) = editor.document() else {
+            return;
+        };
+        if doc.text.len() > 256 * 1024 {
+            return;
+        }
+        let path = editor.path();
+        let file_hash = fnv1a_64(&[
+            &doc.text,
+            cfg.engine.as_str(),
+            &cfg.source_language,
+            &cfg.target_language,
+            &cfg.primary_language,
+            &cfg.hover_comment_translation,
+        ]);
+        if self.pretranslated_files.get(&path) == Some(&file_hash) {
+            return;
+        }
+
+        self.ensure_cache(cfg.cache_ttl_hours);
+        let blocks = extract_all_comments(&doc.text, 24);
+        let mut batch = Vec::new();
+        let mut total_chars = 0usize;
+        let mut seen = HashSet::new();
+        for block in blocks {
+            let cleaned = apply_ignore_regexp(&block.clean_text, &cfg.ignore_regexp);
+            if cleaned.trim().is_empty() || !seen.insert(cleaned.clone()) {
+                continue;
+            }
+            if !comment_needs_pretranslation(&cleaned, cfg) {
+                continue;
+            }
+            if lookup_comment_cache(&self.cache, &cleaned, &block.raw_text).is_some() {
+                continue;
+            }
+            let prot = if cfg.preserve_inline_tags_in_doc {
+                Some(protect_inline_tags(&cleaned))
+            } else {
+                None
+            };
+            let query = prot
+                .as_ref()
+                .map_or_else(|| cleaned.clone(), |p| p.text.clone());
+            let q_chars = query.chars().count();
+            if !batch.is_empty() && (batch.len() >= 16 || total_chars + q_chars > 3500) {
+                break;
+            }
+            total_chars += q_chars;
+            batch.push((block.raw_text, cleaned, query, prot));
+        }
+
+        if batch.is_empty() {
+            if self.pretranslated_files.len() >= 64 {
+                self.pretranslated_files.clear();
+            }
+            self.pretranslated_files.insert(path, file_hash);
+            return;
+        }
+
+        let joined_query = if batch.len() == 1 {
+            batch[0].2.clone()
+        } else {
+            let mut combined = String::new();
+            for (idx, item) in batch.iter().enumerate() {
+                if idx > 0 {
+                    combined.push_str(&format!("\n\n[[OICMT_{}]]\n\n", idx - 1));
+                }
+                combined.push_str(&item.2);
+            }
+            combined
+        };
+
+        let last_tgt = config::last_target_language();
+        let (resolved_src, resolved_tgt) = resolve_lang_pair_with_strategy(
+            &joined_query,
+            &cfg.source_language,
+            &cfg.target_language,
+            &cfg.primary_language,
+            &cfg.secondary_language,
+            &cfg.target_language_selection,
+            last_tgt.as_deref(),
+        );
+
+        let translated = match translate_with_engine_mode(
+            cfg.engine,
+            &joined_query,
+            &joined_query,
+            &resolved_src,
+            &resolved_tgt,
+            cfg,
+            true,
+        ) {
+            Ok(res) => res,
+            Err(_) => {
+                self.pretranslate_failed_until_ms = now.saturating_add(60_000);
+                return;
+            }
+        };
+
+        let parts: Vec<String> = if batch.len() == 1 {
+            vec![translated.translation.clone()]
+        } else {
+            let Ok(sep_re) = regex::Regex::new(r"(?i)\[\[\s*OICMT_\d+\s*\]\]") else {
+                return;
+            };
+            sep_re
+                .split(&translated.translation)
+                .map(|s| s.trim().to_owned())
+                .collect()
+        };
+
+        if parts.len() == batch.len() {
+            for ((raw, cleaned, _, prot), part) in batch.into_iter().zip(parts.into_iter()) {
+                if part.is_empty() {
+                    continue;
+                }
+                let final_translation = prot
+                    .as_ref()
+                    .map_or(part.clone(), |p| restore_inline_tags(&part, &p.tags));
+                let mut item_res = TranslationResult {
+                    engine: translated.engine.clone(),
+                    original_text: raw,
+                    query_text: cleaned,
+                    translation: final_translation,
+                    source_lang: translated.source_lang.clone(),
+                    target_lang: translated.target_lang.clone(),
+                    ..TranslationResult::default()
+                };
+                item_res.from_cache = false;
+                store_cache_entry_with_mode(
+                    &mut self.cache,
+                    cfg.engine.as_str(),
+                    &resolved_src,
+                    &resolved_tgt,
+                    "doc",
+                    &item_res,
+                );
+            }
+            if self.pretranslated_files.len() >= 64 {
+                self.pretranslated_files.clear();
+            }
+            self.pretranslated_files.insert(path, file_hash);
+        }
+    }
 }
 
 register_plugin!(
@@ -4261,5 +4587,139 @@ mod tests {
         assert!(host.view_messages().last().is_some_and(|(v, m)| {
             v == VIEW_POPUP && m.contains("popup-result") && m.contains("\"anchor\":\"top-right\"")
         }));
+    }
+
+    #[test]
+    fn translate_doc_accepts_hover_action_argument_without_caret_in_comment() {
+        let host = setup_host();
+        host.on_fetch(|_| {
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: ms_resp("获取用户 [[TT_0]] 信息"),
+            })
+        });
+        host.open_editor(
+            "/proj/src/service.rs",
+            "rust",
+            "/// Fetches user `profile` info\nfn load() {}\n",
+            &[(1, 3, 1, 3)],
+        );
+
+        let mut plugin = TranslationPlugin::default();
+        let arg = json!({
+            "raw": "/// Fetches user `profile` info",
+            "startLine": 0,
+            "endLine": 0
+        })
+        .to_string();
+        plugin
+            .run_command("translate-doc", &host.invocation(), Some(&arg))
+            .unwrap();
+
+        assert!(plugin.popup_visible);
+        assert!(host
+            .view_messages()
+            .iter()
+            .any(|(v, m)| v == VIEW && m.contains("doc-comment-result") && m.contains("获取用户 `profile` 信息")));
+    }
+
+    #[test]
+    fn hover_shows_cached_comment_translation_and_ignores_code_before_comment() {
+        let host = setup_host();
+        host.on_fetch(|_| {
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: ms_resp("加载 [[TT_0]] 配置"),
+            })
+        });
+        let src = "let cfg = load(); // Load `app` config\n";
+        host.open_editor("/proj/src/cfg.rs", "rust", src, &[(0, 4, 0, 4)]);
+
+        let mut plugin = TranslationPlugin::default();
+        let arg = json!({
+            "raw": "// Load `app` config",
+            "startLine": 0,
+            "endLine": 0
+        })
+        .to_string();
+        plugin
+            .run_command("translate-doc", &host.invocation(), Some(&arg))
+            .unwrap();
+
+        let reqs_before = host.requests().len();
+        let hdoc = HoverDocument {
+            path: "/proj/src/cfg.rs".into(),
+            language: "rust".into(),
+            version: 1,
+            text: src.into(),
+        };
+
+        // Hovering code before trailing comment does NOT show comment translation.
+        assert!(plugin.hover(&hdoc, Position::new(0, 4)).is_none());
+
+        // Hovering inside the comment returns clean tag-restored translation with zero network.
+        let hovered = plugin.hover(&hdoc, Position::new(0, 26)).unwrap();
+        assert!(hovered.markdown.contains("加载 `app` 配置"));
+        assert!(!hovered.markdown.contains("[[TT_0]]"));
+        assert_eq!(host.requests().len(), reqs_before);
+    }
+
+    #[test]
+    fn editor_focused_batch_pretranslates_foreign_comments_for_hover() {
+        let host = setup_host();
+        host.on_fetch(|req| {
+            let body = String::from_utf8(req.body.clone().unwrap_or_default()).unwrap_or_default();
+            assert!(!body.contains("中文注释"));
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: ms_resp("初始化缓存\n\n[[OICMT_0]]\n\n重试失败请求"),
+            })
+        });
+        let src = "// 中文注释无需翻译\n/// Initialize cache\nfn init() {}\nlet n = 1; // Retry failed requests\n";
+        host.open_editor("/proj/src/main.rs", "rust", src, &[(2, 0, 2, 0)]);
+
+        let mut plugin = TranslationPlugin::default();
+        plugin.activate(&host.context("ruyimg.translation")).unwrap();
+        plugin.handle_events(
+            &[Event::EditorFocused(Some("/proj/src/main.rs".into()))],
+            &host.invocation(),
+        );
+
+        let fetch_count = host.requests().len();
+        assert_eq!(fetch_count, 1, "expected single batched translation request");
+
+        let hdoc = HoverDocument {
+            path: "/proj/src/main.rs".into(),
+            language: "rust".into(),
+            version: 1,
+            text: src.into(),
+        };
+        let h1 = plugin.hover(&hdoc, Position::new(1, 8)).unwrap();
+        assert!(h1.markdown.contains("初始化缓存"));
+        let h2 = plugin.hover(&hdoc, Position::new(3, 18)).unwrap();
+        assert!(h2.markdown.contains("重试失败请求"));
+        assert_eq!(host.requests().len(), fetch_count);
+    }
+
+    #[test]
+    fn auto_free_mode_skips_pretranslation_on_paid_engine() {
+        let host = setup_host();
+        host.set_setting("engine", r#""deepl""#);
+        host.on_fetch(|_| {
+            panic!("auto-free must not call paid engine during EditorFocused pretranslation");
+        });
+        let src = "/// Initialize cache\nfn init() {}\n";
+        host.open_editor("/proj/src/paid.rs", "rust", src, &[(0, 0, 0, 0)]);
+
+        let mut plugin = TranslationPlugin::default();
+        plugin.activate(&host.context("ruyimg.translation")).unwrap();
+        plugin.handle_events(
+            &[Event::EditorFocused(Some("/proj/src/paid.rs".into()))],
+            &host.invocation(),
+        );
+        assert!(host.requests().is_empty());
     }
 }

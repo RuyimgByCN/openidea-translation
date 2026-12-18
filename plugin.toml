@@ -21,6 +21,8 @@ activation = [
   "on-view:translation-doc-tab",
   "on-command:*",
   "on-event:caret-moved",
+  "on-event:editor-focused",
+  "on-event:file-saved",
   "on-event:settings-changed",
   "on-event:content-tab-action",
   "on-event:websocket-ready",

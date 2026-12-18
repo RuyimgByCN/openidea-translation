@@ -178,5 +178,11 @@
   "Playback speed": "朗读语速",
   "Playback rate multiplier (0.5 to 2.0).": "朗读语速倍率（0.5 至 2.0）。",
   "Auto-play pronunciation after translating short words": "翻译短词后自动朗读发音",
-  "Automatically speak single-word or short-phrase translations inside the Translation panel.": "在翻译面板中翻译单词或短语后自动播放发音。"
+  "Automatically speak single-word or short-phrase translations inside the Translation panel.": "在翻译面板中翻译单词或短语后自动播放发音。",
+  "Source comment hover translation": "源码注释悬停翻译",
+  "Controls how source code comment translations appear on hover: auto-free pre-translates comments on free engines when opening files, auto-all pre-translates on any engine, cached-only shows previously translated comments, and off disables comment hover cards.": "控制源码注释悬停译文的触发方式：auto-free 在打开文件时仅使用免费引擎自动预翻译注释，auto-all 对所有引擎自动预翻译，cached-only 仅展示已翻译缓存的注释，off 关闭注释悬停卡片。",
+  "Auto (Free Engines)": "自动（仅免费引擎）",
+  "Auto (All Engines)": "自动（全部引擎）",
+  "Cached Only": "仅缓存",
+  "Off": "关闭"
 }

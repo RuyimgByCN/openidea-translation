@@ -56,6 +56,20 @@
       "description": "Preserve Javadoc/KDoc/JSDoc/HTML/Markdown inline tags ({@link ...}, {@code ...}, <code>...</code>, `...`, URLs) verbatim during translation.",
       "default": true,
       "group": "Document & Comment Translation"
+    },
+    "hoverCommentTranslation": {
+      "type": "string",
+      "title": "Source comment hover translation",
+      "description": "Controls how source code comment translations appear on hover: auto-free pre-translates comments on free engines when opening files, auto-all pre-translates on any engine, cached-only shows previously translated comments, and off disables comment hover cards.",
+      "enum": ["auto-free", "auto-all", "cached-only", "off"],
+      "enumOptions": [
+        { "value": "auto-free", "label": "Auto (Free Engines)" },
+        { "value": "auto-all", "label": "Auto (All Engines)" },
+        { "value": "cached-only", "label": "Cached Only" },
+        { "value": "off", "label": "Off" }
+      ],
+      "default": "auto-free",
+      "group": "Document & Comment Translation"
     }
   }
 }

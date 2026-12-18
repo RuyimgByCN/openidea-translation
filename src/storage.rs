@@ -160,6 +160,29 @@ pub fn lookup_cache_by_term<'a>(
         .map(|e| &e.result)
 }
 
+pub fn lookup_comment_cache<'a>(
+    entries: &'a [CacheEntry],
+    clean_text: &str,
+    raw_text: &str,
+) -> Option<&'a TranslationResult> {
+    let lower_clean = clean_text.trim().to_ascii_lowercase();
+    let lower_raw = raw_text.trim().to_ascii_lowercase();
+    entries
+        .iter()
+        .filter(|e| !e.result.translation.contains("[[TT_"))
+        .filter(|e| {
+            (!lower_clean.is_empty()
+                && (e.lower_query == lower_clean || e.lower_original == lower_clean))
+                || (!lower_raw.is_empty()
+                    && (e.lower_query == lower_raw || e.lower_original == lower_raw))
+        })
+        .max_by_key(|e| {
+            let doc_bonus = if e.key.contains("|doc|") { 1 } else { 0 };
+            (doc_bonus, e.last_used_ms)
+        })
+        .map(|e| &e.result)
+}
+
 pub fn store_cache_entry(
     entries: &mut Vec<CacheEntry>,
     engine: &str,
