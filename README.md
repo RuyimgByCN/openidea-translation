@@ -1,6 +1,6 @@
 # Translation for OpenIDEA
 
-An OpenIDEA plugin bringing [YiiGuxing/TranslationPlugin](https://github.com/YiiGuxing/TranslationPlugin) full feature parity — multi-engine translation, identifier splitting, multi-cursor Translate & Replace, instant Hover dictionary, inline comment translation, full document & `.ipynb` Jupyter Notebook translation, Word Book with flashcards & 7 export formats, Word of the Day, and 6-backend Text-to-Speech (TTS) — into OpenIDEA (`^1.14`, OpenIDEA `v0.1.50+`).
+An OpenIDEA plugin bringing [YiiGuxing/TranslationPlugin](https://github.com/YiiGuxing/TranslationPlugin) full feature parity — multi-engine translation, identifier splitting, multi-cursor Translate & Replace, instant Hover dictionary, inline comment translation, full document & `.ipynb` Jupyter Notebook translation, Word Book with flashcards & 7 export formats, Word of the Day, and 6-backend Text-to-Speech (TTS) — into OpenIDEA (plugin API `^1.24`, OpenIDEA `v0.1.61+`).
 
 ## Features
 
@@ -26,6 +26,7 @@ An OpenIDEA plugin bringing [YiiGuxing/TranslationPlugin](https://github.com/Yii
 
 - **Document, Comment, Inline Tag Protection & `.ipynb` Notebook Translation**
   - `HoverProvider` shows cached & Word Book definitions with zero network calls; cache honors configurable `cacheTtlHours`.
+  - **Native hover documentation**: In **Settings → Plugins → Translation → General**, enable **Automatically translate hover documentation** and allow **Code semantics**. Original text appears immediately; the translation uses the configured engine and is appended to the same mouse hover. Works on LSP prose (including JDK, dependencies, and project comments), not signature-only tooltips or F1. This is independent of the existing source-comment hover setting, which works inside comments. Off by default: enabling it sends hovered prose to the selected service in trusted projects. Disable the plugin per project to exclude it.
   - Protects Javadoc/KDoc/JSDoc/HTML/Markdown inline tags (`{@link ...}`, `{@code ...}`, `@param`, `<code>...</code>`, `` `...` ``, URLs) verbatim during translation (`preserveInlineTagsInDoc`).
   - Supports **bilingual output** (`docBilingualMode`), collapsible Markdown `<details>` folding (`foldOriginalInDoc`), `ContentTab` + `ContentDiff` previews (`openDocPreviewTab`), and **Jupyter Notebook (`.ipynb`)** translation (Markdown/raw cells only, code cells untouched).
   - Non-destructive inline end-of-line comment translation decorations via `Translation: Toggle Inline Comment Translation`.
@@ -56,6 +57,7 @@ An OpenIDEA plugin bringing [YiiGuxing/TranslationPlugin](https://github.com/Yii
 
 | Capability | Kind | Purpose |
 | --- | --- | --- |
+| `code.semantics` | optional (low) | Read native language-server hover documentation for opt-in translation. |
 | `editor.read` | required (low) | Read active editor text, language, and selections. |
 | `editor.write` | required (medium) | Apply Translate & Replace and document edits. |
 | `clipboard` | required (medium) | Copy translated text from commands, ContentTabs, and WebView. |
