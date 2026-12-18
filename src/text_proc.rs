@@ -745,15 +745,15 @@ fn find_trailing_comment_start(line: &str) -> Option<usize> {
             continue;
         }
         if !in_single && !in_double && !in_backtick {
-            let rest = &line[i..];
-            if rest.starts_with("///") || rest.starts_with("//") {
+            let rest = &bytes[i..];
+            if rest.starts_with(b"//") {
                 if i > 0 && bytes[i - 1] == b':' {
                     i += 2;
                     continue;
                 }
                 return Some(i);
             }
-            if (rest.starts_with("# ") || rest.starts_with("-- "))
+            if (rest.starts_with(b"# ") || rest.starts_with(b"-- "))
                 && (i == 0 || bytes[i - 1].is_ascii_whitespace())
             {
                 return Some(i);
@@ -1311,6 +1311,15 @@ mod tests {
 
         let all = extract_all_comments(src, 50);
         assert_eq!(all.len(), 2);
+    }
+
+    #[test]
+    fn trailing_comments_handle_multibyte_text_before_the_marker() {
+        let src = "let n = 1; /* 测试 */\nlet 名称 = \"𠮷\"; // 已检查";
+        let comments = extract_all_comments(src, 50);
+        let trailing = comments.iter().find(|c| c.start_line == 1).unwrap();
+        assert_eq!(trailing.raw_text, "// 已检查");
+        assert_eq!(trailing.range.start, Position::new(1, 15));
     }
 
     #[test]
