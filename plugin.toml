@@ -1,12 +1,12 @@
 id = "ruyimg.translation"
 name = "Translation"
-version = "0.3.0"
+version = "0.3.1"
 description = "YiiGuxing TranslationPlugin for OpenIDEA: 7 translation engines with Multi-Engine Compare, Google spell check & Velocity OpenAI prompts, 6 TTS backends (Edge, Azure, Youdao, Google, OpenAI, Browser), multi-cursor Translate & Replace with naming styles & keepFormat, inline comment/doc & .ipynb translation with tag protection, Word Book with 7 export/import formats, Tag Manager & Word of the Day (22 commands, 4 settings pages, zero high-risk permissions)."
 description-file = "DESCRIPTION.md"
 authors = ["ruyimg"]
 homepage = "https://github.com/RuyimgByCN/openidea-translation"
 license = "Apache-2.0"
-change-notes = "0.3.0 — OpenIDEA v0.1.61 (API 1.24): adds opt-in automatic translation for native mouse-hover documentation (`hover-append`, `translateNativeHoverDocs`, `code.semantics`) across JDK, third-party dependencies, and project symbols, alongside v0.2.4 source comment hover translation."
+change-notes = "0.3.1 — OpenIDEA v0.1.61 (API 1.24): switches Quick Translate and Word of the Day dialogs to modeless, adds Document Translation WebTab status badges, and adds configurable background scheduled Word of the Day reminders."
 change-notes-file = "CHANGELOG.md"
 categories = ["tools", "ai"]
 engines.openidea = "^1.24"

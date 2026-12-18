@@ -1,3 +1,9 @@
+## 0.3.1 (OpenIDEA v0.1.61 / API 1.24)
+
+- Switched **Quick Translate** (`quick-translate`) and **Word of the Day** (`word-of-the-day`) dialogs to non-blocking `modeless = true` dialogs.
+- Added Document Translation (`translation-doc-tab`) WebTab status badges (`Accent` while translating, `Success` target language pill, `Danger` on failure, cleared on `ProjectClosed`), with 128-byte UTF-8 tooltip sanitization.
+- Added configurable background scheduled **Word of the Day** reminders (`wordOfTheDayIntervalMinutes`), bound cleanly to active windows without resetting on unrelated setting changes (and with notification fallback).
+
 ## 0.3.0 (OpenIDEA v0.1.61 / API 1.24)
 
 - Added opt-in automatic translation for native mouse-hover documentation (`hover-append`, contributed by `@tutourenshi` in #2) across JDK, third-party dependencies, and project symbols, controlled by **Automatically translate hover documentation** (`translateNativeHoverDocs`, default `false`) and optional `code.semantics` capability.

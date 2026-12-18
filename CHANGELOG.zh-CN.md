@@ -1,3 +1,9 @@
+## 0.3.1（适配 OpenIDEA v0.1.61 / API 1.24）
+
+- 将「快捷翻译」（`quick-translate`）与「每日一词」（`word-of-the-day`）弹窗切换为非模态窗口（`modeless = true`）。
+- 为文档翻译标签页（`translation-doc-tab`）接入 WebTab 状态徽章（翻译中 `Accent`、完成显示目标语种绿标、失败 `Danger`、`ProjectClosed` 时清除），并规范 128 字节 tooltip 截断。
+- 新增可配置的后台定时**每日一词**提醒（`wordOfTheDayIntervalMinutes`）及简体中文设置译文，绑定活动窗口并在无关设置变更时不误重置倒计时。
+
 ## 0.3.0（适配 OpenIDEA v0.1.61 / API 1.24）
 
 - 新增原生悬停文档自动翻译（`hover-append`，感谢 `@tutourenshi` 贡献 #2）：在**常规设置**开启「悬停时自动翻译文档」（`translateNativeHoverDocs`，默认关闭）并授予可选「代码语义」（`code.semantics`）权限后，悬停符号时会在原生浮窗底部异步追加 JDK、第三方依赖及项目符号文档译文。
