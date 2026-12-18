@@ -223,12 +223,29 @@ pub fn translate_with_engine_mode(
     cfg: &TranslationConfig,
     is_document: bool,
 ) -> Result<TranslationResult, Error> {
+    translate_impl(engine, raw_text, query_text, source_lang, target_lang, cfg, is_document, true)
+}
+
+/// Hover translation must never stream into the regular Translation panel.
+pub(crate) fn translate_hover_document(
+    query_text: &str,
+    source_lang: &str,
+    target_lang: &str,
+    cfg: &TranslationConfig,
+) -> Result<TranslationResult, Error> {
+    translate_impl(cfg.engine, query_text, query_text, source_lang, target_lang, cfg, true, false)
+}
+
+fn translate_impl(
+    engine: EngineId, raw_text: &str, query_text: &str, source_lang: &str,
+    target_lang: &str, cfg: &TranslationConfig, is_document: bool, allow_stream: bool,
+) -> Result<TranslationResult, Error> {
     let start_ms = unix_millis_now();
     let mut res = match engine {
         EngineId::Google => translate_google(query_text, source_lang, target_lang, cfg)?,
         EngineId::Microsoft => translate_microsoft(query_text, source_lang, target_lang, cfg)?,
         EngineId::Openai => {
-            translate_openai(query_text, source_lang, target_lang, cfg, is_document)?
+            translate_openai(query_text, source_lang, target_lang, cfg, is_document, allow_stream)?
         }
         EngineId::Deepl => translate_deepl(query_text, source_lang, target_lang, cfg)?,
         EngineId::Youdao => translate_youdao(query_text, source_lang, target_lang, cfg)?,
@@ -912,6 +929,7 @@ fn translate_openai(
     target_lang: &str,
     cfg: &TranslationConfig,
     is_document: bool,
+    allow_stream: bool,
 ) -> Result<TranslationResult, Error> {
     let base = cfg.openai_base_url.trim().trim_end_matches('/');
     if base.is_empty() {
@@ -992,7 +1010,7 @@ fn translate_openai(
         )
     };
 
-    if !is_short_phrase
+    if allow_stream && !is_short_phrase
         && let Some(streamed) = try_openai_stream(
             &url,
             has_secret,

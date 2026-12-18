@@ -31,6 +31,13 @@
       "default": "microsoft",
       "group": "General"
     },
+    "translateNativeHoverDocs": {
+      "type": "boolean",
+      "title": "Automatically translate hover documentation",
+      "description": "Append translations to native mouse hover documentation in trusted projects. When enabled, documentation (including project comments) is sent to the configured translation service. Disable the plugin per project to exclude that project.",
+      "default": false,
+      "group": "General"
+    },
     "instantTranslation": {
       "type": "boolean",
       "title": "Instant translation while typing",

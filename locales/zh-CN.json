@@ -1,4 +1,6 @@
 {
+  "Automatically translate hover documentation": "悬停时自动翻译文档",
+  "Append translations to native mouse hover documentation in trusted projects. When enabled, documentation (including project comments) is sent to the configured translation service. Disable the plugin per project to exclude that project.": "在受信任项目的原生悬停浮窗底部追加译文。开启后，悬停文档（包括项目注释）会发送给所配置的翻译服务。不希望发送的项目可单独禁用插件。",
   "Quick Translate": "快捷翻译",
   "Word of the Day": "每日一词",
   "Translate text, open Quick Translate, or switch translation engine": "翻译文本、打开快捷翻译或切换翻译引擎",

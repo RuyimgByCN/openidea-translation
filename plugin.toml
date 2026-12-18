@@ -6,10 +6,10 @@ description-file = "DESCRIPTION.md"
 authors = ["ruyimg"]
 homepage = "https://github.com/RuyimgByCN/openidea-translation"
 license = "Apache-2.0"
-change-notes = "0.2.3 — Dynamic selection-aware 9-grid overlay placement (using editor.visible_lines() and selection line/column) and content-fit auto-height via window.openidea.overlay.place({ anchor, height }) for the translation popup."
+change-notes = "Opt-in automatic translation for native mouse-hover documentation across languages, including JDK, dependencies and project comments. Requires OpenIDEA API 1.24."
 change-notes-file = "CHANGELOG.md"
 categories = ["tools", "ai"]
-engines.openidea = "^1.23"
+engines.openidea = "^1.24"
 wasm = "dist/plugin.wasm"
 icon = "icons/icon.svg"
 icon-dark = "icons/icon_dark.svg"
@@ -42,6 +42,7 @@ required = [
   "net:dict.youdao.com",
 ]
 optional = [
+  "code.semantics",
   "project.read",
   "clipboard.read",
   "secrets",
@@ -64,6 +65,7 @@ optional = [
 ]
 
 [capabilities.reasons]
+"code.semantics" = "Read native language-server documentation for opt-in hover translation"
 "editor.read" = "Read the selected text, identifier under caret, or document comments for translation"
 "editor.write" = "Replace identifiers with translated naming candidates or insert translated documentation"
 "clipboard" = "Copy translated results or pronounce/translate clipboard contents"
@@ -170,7 +172,7 @@ prefix = "tr"
 title = "Translate text, open Quick Translate, or switch translation engine"
 
 [[contributes.providers]]
-kinds = ["hover", "code-actions", "hover-actions"]
+kinds = ["hover", "code-actions", "hover-actions", "hover-append"]
 languages = ["*"]
 
 [[contributes.searchCategories]]

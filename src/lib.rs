@@ -1,5 +1,6 @@
 pub mod config;
 pub mod engines;
+mod hover_docs;
 pub mod languages;
 pub mod storage;
 pub mod text_proc;
@@ -96,6 +97,7 @@ struct ContentTabSource {
 #[derive(Default)]
 pub struct TranslationPlugin {
     cache: Vec<CacheEntry>,
+    hover_docs: hover_docs::HoverTranslations,
     cache_loaded: bool,
     pending_request: Option<PendingAction>,
     pending_tts: HashMap<u64, PendingEdgeTts>,
@@ -2000,6 +2002,7 @@ impl Plugin for TranslationPlugin {
                 }
                 Event::ProjectClosed(_) => {
                     self.annotated_files.clear();
+                    self.hover_docs.clear();
                     self.content_tab_sources.clear();
                     self.pretranslated_files.clear();
                     if self.popup_visible {
@@ -2012,6 +2015,7 @@ impl Plugin for TranslationPlugin {
                             self.set_popup_visible(false);
                         }
                     } else if kind == "settings-changed" {
+                        self.hover_docs.clear();
                         config::clear_overrides_for_changed_keys(data);
                         self.pretranslated_files.clear();
                         self.pretranslate_failed_until_ms = 0;
@@ -3764,6 +3768,7 @@ register_plugin!(
     providers,
     search,
     hover_actions,
+    hover_append,
     run_anything
 );
 
