@@ -211,6 +211,17 @@
       "description": "Show a notification with a Word Book review item when OpenIDEA finishes starting up.",
       "default": false,
       "group": "Storage"
+    },
+    "wordOfTheDayIntervalMinutes": {
+      "type": "integer",
+      "title": "Word of the Day reminder interval (minutes)",
+      "description": "Automatically reveal the modeless Word of the Day dialog in the background at this interval (0 disables scheduled reminders).",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1440,
+      "step": 30,
+      "presentation": "slider",
+      "group": "Storage"
     }
   }
 }

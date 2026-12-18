@@ -48,6 +48,7 @@ pub const VIEW_DOC_TAB: &str = "translation-doc-tab";
 pub const VIEW_POPUP: &str = "translation-popup";
 pub const VIEW_DIALOG_QUICK: &str = "quick-translate";
 pub const VIEW_DIALOG_WOTD: &str = "word-of-the-day";
+const WOTD_TIMER_ID: &str = "translation-wotd-reminder";
 pub const STATUS_ID: &str = "translation";
 pub const DECORATION_SET_COMMENTS: &str = "translation-comments";
 const MAX_TRANSLATE_BYTES: usize = 32_768;
@@ -119,6 +120,16 @@ impl TranslationPlugin {
         let _ = host::post_view_message(VIEW, raw);
         for key in &self.open_doc_tabs {
             let _ = host::post_tab_message(VIEW_DOC_TAB, key, raw);
+        }
+    }
+
+    fn sync_wotd_schedule(cfg: &TranslationConfig) {
+        if cfg.word_of_the_day_interval_minutes > 0 {
+            let delay_ms = (u64::from(cfg.word_of_the_day_interval_minutes) * 60_000)
+                .clamp(60_000, 86_400_000) as u32;
+            let _ = host::schedule(WOTD_TIMER_ID, delay_ms);
+        } else {
+            host::cancel_schedule(WOTD_TIMER_ID);
         }
     }
 
@@ -1748,6 +1759,7 @@ impl Plugin for TranslationPlugin {
             self.startup_wotd_shown = true;
             let _ = self.handle_word_of_the_day(&cfg);
         }
+        Self::sync_wotd_schedule(&cfg);
         Ok(())
     }
 
@@ -2093,6 +2105,24 @@ impl Plugin for TranslationPlugin {
                         self.set_popup_visible(false);
                     }
                 }
+                Event::Timer(id) if id == WOTD_TIMER_ID => {
+                    let mut cfg = TranslationConfig::load();
+                    if cfg.word_of_the_day_interval_minutes == 0 {
+                        host::cancel_schedule(WOTD_TIMER_ID);
+                    } else {
+                        let wordbook = load_wordbook();
+                        if let Some(entry) = pick_word_of_the_day(&wordbook).cloned() {
+                            let _ = host::reveal_view(VIEW_DIALOG_WOTD);
+                            let payload = self.build_full_state_payload(VIEW_DIALOG_WOTD, &mut cfg);
+                            let _ = host::post_view_message(VIEW_DIALOG_WOTD, &payload);
+                            let _ = host::post_view_message(
+                                VIEW_DIALOG_WOTD,
+                                &json!({ "op": "word-of-the-day", "entry": entry }).to_string(),
+                            );
+                        }
+                        Self::sync_wotd_schedule(&cfg);
+                    }
+                }
                 Event::Other { kind, data } => {
                     if kind == "caret-moved" {
                         if self.popup_visible {
@@ -2105,6 +2135,7 @@ impl Plugin for TranslationPlugin {
                         self.pretranslate_failed_until_ms = 0;
                         let cfg = TranslationConfig::load();
                         refresh_status_menu(&cfg);
+                        Self::sync_wotd_schedule(&cfg);
                         self.post_config_only(&cfg);
                     } else if kind == "content-tab-action"
                         && let Ok(act) = serde_json::from_str::<ContentTabAction>(data)
@@ -4860,5 +4891,50 @@ mod tests {
             .get(&(VIEW_DOC_TAB.to_owned(), "main".to_owned()))
             .unwrap();
         assert_eq!(tab.badge, Some(TabBadge::Danger));
+
+        // Scheduled background Word of the Day reminder reveals modeless dialog and can be disabled.
+        host.set_setting("wordOfTheDayIntervalMinutes", "60");
+        plugin.handle_events(
+            &[Event::Other {
+                kind: "settings-changed".into(),
+                data: r#"{"keys":["wordOfTheDayIntervalMinutes"]}"#.into(),
+            }],
+            &inv,
+        );
+        assert_eq!(host.timers().get(WOTD_TIMER_ID), Some(&3_600_000));
+
+        upsert_wordbook_entry(WordBookEntry {
+            id: "word-1".into(),
+            word: "ephemeral".into(),
+            source_lang: "en".into(),
+            target_lang: "zh-CN".into(),
+            translation: "短暂的".into(),
+            phonetic: String::new(),
+            explains: vec!["lasting for a very short time".into()],
+            tags: vec![],
+            note: String::new(),
+            source_file: String::new(),
+            created_at_ms: 1,
+            review_count: 0,
+            mastered: false,
+        })
+        .unwrap();
+        plugin.handle_events(&[Event::Timer(WOTD_TIMER_ID.into())], &inv);
+        assert!(host.revealed_views().iter().any(|v| v == VIEW_DIALOG_WOTD));
+        assert!(
+            host.view_messages()
+                .iter()
+                .any(|(v, m)| v == VIEW_DIALOG_WOTD && m.contains("ephemeral"))
+        );
+
+        host.set_setting("wordOfTheDayIntervalMinutes", "0");
+        plugin.handle_events(
+            &[Event::Other {
+                kind: "settings-changed".into(),
+                data: r#"{"keys":["wordOfTheDayIntervalMinutes"]}"#.into(),
+            }],
+            &inv,
+        );
+        assert!(!host.timers().contains_key(WOTD_TIMER_ID));
     }
 }

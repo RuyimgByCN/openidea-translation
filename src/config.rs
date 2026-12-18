@@ -159,6 +159,7 @@ pub struct TranslationConfig {
     pub cache_ttl_hours: u64,
     pub max_history_items: usize,
     pub show_words_on_startup: bool,
+    pub word_of_the_day_interval_minutes: u32,
 
     pub keep_format: bool,
     pub strip_articles_in_identifier: bool,
@@ -257,6 +258,7 @@ pub struct ConfigSnapshot {
     pub cache_ttl_hours: u64,
     pub max_history_items: usize,
     pub show_words_on_startup: bool,
+    pub word_of_the_day_interval_minutes: u32,
     pub keep_format: bool,
     pub strip_articles_in_identifier: bool,
     pub auto_replace: bool,
@@ -390,6 +392,9 @@ impl TranslationConfig {
             .filter(|v| v.is_finite())
             .map_or(100, |n| (n.round() as i64).clamp(10, 500) as usize);
         let show_words_on_startup = host::setting_bool("showWordsOnStartup").unwrap_or(false);
+        let word_of_the_day_interval_minutes = host::setting_number("wordOfTheDayIntervalMinutes")
+            .filter(|v| v.is_finite())
+            .map_or(0, |n| (n.round() as i64).clamp(0, 1440) as u32);
 
         let keep_format = host::setting_bool("keepFormat").unwrap_or(true);
         let strip_articles_in_identifier =
@@ -531,6 +536,7 @@ impl TranslationConfig {
             cache_ttl_hours,
             max_history_items,
             show_words_on_startup,
+            word_of_the_day_interval_minutes,
             keep_format,
             strip_articles_in_identifier,
             auto_replace,
@@ -719,6 +725,7 @@ impl TranslationConfig {
             cache_ttl_hours: self.cache_ttl_hours,
             max_history_items: self.max_history_items,
             show_words_on_startup: self.show_words_on_startup,
+            word_of_the_day_interval_minutes: self.word_of_the_day_interval_minutes,
             keep_format: self.keep_format,
             strip_articles_in_identifier: self.strip_articles_in_identifier,
             auto_replace: self.auto_replace,
