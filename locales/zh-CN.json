@@ -95,6 +95,8 @@
   "Maximum number of recent translation history records stored locally (10-500).": "本地存储的最近翻译历史最大条数（10-500）。",
   "Show Word of the Day on startup": "启动时提示每日一词",
   "Show a notification with a Word Book review item when OpenIDEA finishes starting up.": "OpenIDEA 启动完成后弹窗推送一条来自生词本的每日一词复习。",
+  "Word of the Day reminder interval (minutes)": "每日一词定时提醒间隔（分钟）",
+  "Automatically reveal the modeless Word of the Day dialog in the background at this interval (0 disables scheduled reminders).": "按设定间隔在后台自动弹出非模态每日一词提醒窗口（设为 0 则关闭定时提醒）。",
   "Preserve surrounding whitespace & quotes": "替换时保留前后空白与引号",
   "Keep leading/trailing whitespace or outer quote delimiters (\"...\", '...', `...`) when replacing selected text.": "执行翻译并替换时保留原始前导/尾随空白或外层引号（\"...\"、'...'、`...`）。",
   "Strip articles when building identifiers": "生成标识符时忽略冠词",

@@ -113,6 +113,9 @@ pub struct TranslationPlugin {
     last_doc_result: Option<Value>,
     pretranslated_files: HashMap<String, u64>,
     pretranslate_failed_until_ms: u64,
+    wotd_interval_minutes: u32,
+    wotd_timer_bound_to_window: bool,
+    last_doc_failed: bool,
 }
 
 impl TranslationPlugin {
@@ -145,9 +148,49 @@ impl TranslationPlugin {
             .to_ascii_uppercase()
     }
 
+    fn sanitize_tooltip(s: &str) -> String {
+        let mut out = String::new();
+        for ch in s.chars().filter(|c| !c.is_control()) {
+            if out.len() + ch.len_utf8() > 128 {
+                break;
+            }
+            out.push(ch);
+        }
+        out
+    }
+
+    fn wotd_setting_changed(data: &str) -> bool {
+        let Ok(v) = serde_json::from_str::<Value>(data) else {
+            return false;
+        };
+        let arr = v
+            .as_array()
+            .or_else(|| v.get("keys").and_then(Value::as_array));
+        arr.is_some_and(|keys| {
+            keys.iter().filter_map(Value::as_str).any(|k| {
+                k == "wordOfTheDayIntervalMinutes"
+                    || k.ends_with(".wordOfTheDayIntervalMinutes")
+            })
+        })
+    }
+
+    fn maybe_bind_wotd_to_window(&mut self, cfg: &TranslationConfig) {
+        if cfg.word_of_the_day_interval_minutes > 0 && !self.wotd_timer_bound_to_window {
+            Self::sync_wotd_schedule(cfg);
+            self.wotd_timer_bound_to_window = true;
+        }
+    }
+
     fn sync_doc_tab_badge(&self, tone: TabBadge, text: Option<&str>, tooltip: Option<&str>) {
+        let clean_tip = tooltip.map(Self::sanitize_tooltip);
         for key in &self.open_doc_tabs {
-            let _ = host::set_web_tab_badge(VIEW_DOC_TAB, key, tone, text, tooltip);
+            let _ = host::set_web_tab_badge(
+                VIEW_DOC_TAB,
+                key,
+                tone,
+                text,
+                clean_tip.as_deref(),
+            );
         }
     }
 
@@ -166,7 +209,17 @@ impl TranslationPlugin {
         if !was_open {
             self.open_doc_tabs.push(key.clone());
         }
-        if let Some(target_lang) = self
+        if self.last_doc_failed {
+            self.sync_doc_tab_badge(
+                TabBadge::Danger,
+                None,
+                Some(if cfg.is_zh() {
+                    "文档翻译失败"
+                } else {
+                    "Document translation failed"
+                }),
+            );
+        } else if let Some(target_lang) = self
             .last_doc_result
             .as_ref()
             .and_then(|v| v.get("targetLang").and_then(Value::as_str))
@@ -1398,6 +1451,8 @@ impl TranslationPlugin {
             match self.translate_document_inner(&doc.text, &lang, is_ipynb, is_markdown, cfg) {
                 Ok(ok) => ok,
                 Err(err) => {
+                    self.last_doc_result = None;
+                    self.last_doc_failed = true;
                     self.sync_doc_tab_badge(
                         TabBadge::Danger,
                         None,
@@ -1438,6 +1493,7 @@ impl TranslationPlugin {
         });
         let doc_payload_str = doc_payload.to_string();
         self.last_doc_result = Some(doc_payload);
+        self.last_doc_failed = false;
 
         let zh = cfg.is_zh();
         if cfg.open_doc_preview_tab {
@@ -1759,6 +1815,8 @@ impl Plugin for TranslationPlugin {
             self.startup_wotd_shown = true;
             let _ = self.handle_word_of_the_day(&cfg);
         }
+        self.wotd_interval_minutes = cfg.word_of_the_day_interval_minutes;
+        self.wotd_timer_bound_to_window = false;
         Self::sync_wotd_schedule(&cfg);
         Ok(())
     }
@@ -1770,6 +1828,7 @@ impl Plugin for TranslationPlugin {
         arg: Option<&str>,
     ) -> Result<Option<String>, Error> {
         let cfg = TranslationConfig::load();
+        self.maybe_bind_wotd_to_window(&cfg);
         match id {
             "translate" => self.handle_translate_command_with_mode(ctx, &cfg, None, None),
             "translate-inclusive" => {
@@ -2090,6 +2149,7 @@ impl Plugin for TranslationPlugin {
                 }
                 Event::EditorFocused(Some(path)) | Event::FileSaved(path) => {
                     let cfg = TranslationConfig::load();
+                    self.maybe_bind_wotd_to_window(&cfg);
                     if let Some(editor) = ctx.editor()
                         && editor.path() == *path
                     {
@@ -2101,6 +2161,10 @@ impl Plugin for TranslationPlugin {
                     self.hover_docs.clear();
                     self.content_tab_sources.clear();
                     self.pretranslated_files.clear();
+                    self.last_doc_result = None;
+                    self.last_doc_failed = false;
+                    self.sync_doc_tab_badge(TabBadge::None, None, None);
+                    self.wotd_timer_bound_to_window = false;
                     if self.popup_visible {
                         self.set_popup_visible(false);
                     }
@@ -2112,13 +2176,28 @@ impl Plugin for TranslationPlugin {
                     } else {
                         let wordbook = load_wordbook();
                         if let Some(entry) = pick_word_of_the_day(&wordbook).cloned() {
-                            let _ = host::reveal_view(VIEW_DIALOG_WOTD);
-                            let payload = self.build_full_state_payload(VIEW_DIALOG_WOTD, &mut cfg);
-                            let _ = host::post_view_message(VIEW_DIALOG_WOTD, &payload);
-                            let _ = host::post_view_message(
-                                VIEW_DIALOG_WOTD,
-                                &json!({ "op": "word-of-the-day", "entry": entry }).to_string(),
-                            );
+                            if host::reveal_view(VIEW_DIALOG_WOTD).is_ok() {
+                                let payload =
+                                    self.build_full_state_payload(VIEW_DIALOG_WOTD, &mut cfg);
+                                let _ = host::post_view_message(VIEW_DIALOG_WOTD, &payload);
+                                let _ = host::post_view_message(
+                                    VIEW_DIALOG_WOTD,
+                                    &json!({ "op": "word-of-the-day", "entry": entry })
+                                        .to_string(),
+                                );
+                            } else {
+                                let title =
+                                    if cfg.is_zh() { "每日一词" } else { "Word of the Day" };
+                                let body = if entry.phonetic.is_empty() {
+                                    format!("{} — {}", entry.word, entry.translation)
+                                } else {
+                                    format!(
+                                        "{} [{}] — {}",
+                                        entry.word, entry.phonetic, entry.translation
+                                    )
+                                };
+                                host::notify(NotificationLevel::Info, title, &body);
+                            }
                         }
                         Self::sync_wotd_schedule(&cfg);
                     }
@@ -2135,7 +2214,16 @@ impl Plugin for TranslationPlugin {
                         self.pretranslate_failed_until_ms = 0;
                         let cfg = TranslationConfig::load();
                         refresh_status_menu(&cfg);
-                        Self::sync_wotd_schedule(&cfg);
+                        if cfg.word_of_the_day_interval_minutes != self.wotd_interval_minutes
+                            || Self::wotd_setting_changed(data)
+                        {
+                            self.wotd_interval_minutes = cfg.word_of_the_day_interval_minutes;
+                            self.wotd_timer_bound_to_window =
+                                cfg.word_of_the_day_interval_minutes > 0;
+                            Self::sync_wotd_schedule(&cfg);
+                        } else {
+                            self.maybe_bind_wotd_to_window(&cfg);
+                        }
                         self.post_config_only(&cfg);
                     } else if kind == "content-tab-action"
                         && let Ok(act) = serde_json::from_str::<ContentTabAction>(data)
@@ -4892,12 +4980,43 @@ mod tests {
             .unwrap();
         assert_eq!(tab.badge, Some(TabBadge::Danger));
 
+        // Failing document translation clears stale last_doc_result so open-in-tab preserves Danger.
+        plugin.run_command("open-in-tab", &inv, Some("document")).unwrap();
+        assert_eq!(
+            host.web_tabs()
+                .get(&(VIEW_DOC_TAB.to_owned(), "main".to_owned()))
+                .unwrap()
+                .badge,
+            Some(TabBadge::Danger)
+        );
+
+        // ProjectClosed clears translation-doc-tab badge and resets WOTD window binding.
+        plugin.handle_events(&[Event::ProjectClosed("/proj".into())], &inv);
+        assert_eq!(
+            host.web_tabs()
+                .get(&(VIEW_DOC_TAB.to_owned(), "main".to_owned()))
+                .unwrap()
+                .badge,
+            Some(TabBadge::None)
+        );
+
         // Scheduled background Word of the Day reminder reveals modeless dialog and can be disabled.
         host.set_setting("wordOfTheDayIntervalMinutes", "60");
         plugin.handle_events(
             &[Event::Other {
                 kind: "settings-changed".into(),
-                data: r#"{"keys":["wordOfTheDayIntervalMinutes"]}"#.into(),
+                data: r#"["wordOfTheDayIntervalMinutes"]"#.into(),
+            }],
+            &inv,
+        );
+        assert_eq!(host.timers().get(WOTD_TIMER_ID), Some(&3_600_000));
+
+        // Unrelated settings change must NOT reset/reschedule WOTD timer.
+        host.set_setting("wordOfTheDayIntervalMinutes", "60");
+        plugin.handle_events(
+            &[Event::Other {
+                kind: "settings-changed".into(),
+                data: r#"["engine"]"#.into(),
             }],
             &inv,
         );
@@ -4931,7 +5050,7 @@ mod tests {
         plugin.handle_events(
             &[Event::Other {
                 kind: "settings-changed".into(),
-                data: r#"{"keys":["wordOfTheDayIntervalMinutes"]}"#.into(),
+                data: r#"["wordOfTheDayIntervalMinutes"]"#.into(),
             }],
             &inv,
         );
