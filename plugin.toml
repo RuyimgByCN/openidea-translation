@@ -1,15 +1,15 @@
 id = "ruyimg.translation"
 name = "Translation"
-version = "0.3.2"
-description = "YiiGuxing TranslationPlugin for OpenIDEA: 7 translation engines with Multi-Engine Compare, Google spell check & Velocity OpenAI prompts, 6 TTS backends (Edge, Azure, Youdao, Google, OpenAI, Browser), multi-cursor Translate & Replace with naming styles & keepFormat, inline comment/doc & .ipynb translation with tag protection, Word Book with 7 export/import formats, Tag Manager & Word of the Day (22 commands, 4 settings pages, zero high-risk permissions)."
+version = "0.4.0"
+description = "YiiGuxing TranslationPlugin for OpenIDEA: 7 translation engines with Multi-Engine Compare, Google spell check & Velocity OpenAI prompts, 6 TTS backends (Edge, Azure, Youdao, Google, OpenAI, Browser), multi-cursor Translate & Replace with naming styles & keepFormat, inline comment/doc & .ipynb translation with tag protection, Word Book with 7 export/import formats, Tag Manager & rendered doc translation toggle, Word of the Day (24 commands, 4 settings pages, zero high-risk permissions)."
 description-file = "DESCRIPTION.md"
 authors = ["ruyimg"]
 homepage = "https://github.com/RuyimgByCN/openidea-translation"
 license = "Apache-2.0"
-change-notes = "0.3.2 — Fix UTF-8 char-boundary panic when scanning trailing comments on lines containing multibyte characters (contributed by @shihuili1218 in #3), plus all 0.3.1 API 1.24 improvements."
+change-notes = "0.4.0 — OpenIDEA API 1.25: Translate Documentation / Show Original Documentation toggle on rendered doc comments in place, preserving code, markup and inline tags; improves the existing inline comment translation entry points."
 change-notes-file = "CHANGELOG.md"
 categories = ["tools", "ai"]
-engines.openidea = "^1.24"
+engines.openidea = "^1.25"
 wasm = "dist/plugin.wasm"
 icon = "icons/icon.svg"
 icon-dark = "icons/icon_dark.svg"
@@ -172,7 +172,7 @@ prefix = "tr"
 title = "Translate text, open Quick Translate, or switch translation engine"
 
 [[contributes.providers]]
-kinds = ["hover", "code-actions", "hover-actions", "hover-append"]
+kinds = ["hover", "code-actions", "hover-actions", "hover-append", "rendered-doc"]
 languages = ["*"]
 
 [[contributes.searchCategories]]
@@ -256,6 +256,22 @@ id = "translate-document"
 title = "Translation: Translate Current Document"
 category = "Translation"
 when = "textEditorActive"
+
+[[contributes.commands]]
+id = "translate-rendered-doc"
+title = "Translate Documentation"
+icon = "icons/translate.svg"
+category = "Translation"
+when = "editorRenderedDoc && !editorRenderedDocTranslated"
+hidden = true
+
+[[contributes.commands]]
+id = "show-original-rendered-doc"
+title = "Show Original Documentation"
+icon = "icons/translate.svg"
+category = "Translation"
+when = "editorRenderedDoc && editorRenderedDocTranslated"
+hidden = true
 
 [[contributes.commands]]
 id = "quick-translate"
@@ -385,6 +401,14 @@ category = "Translation"
 [[contributes.menus]]
 menu = "editor.context"
 command = "translate"
+
+[[contributes.menus]]
+menu = "renderedDoc.context"
+command = "translate-rendered-doc"
+
+[[contributes.menus]]
+menu = "renderedDoc.context"
+command = "show-original-rendered-doc"
 
 [[contributes.menus]]
 menu = "editor.context"

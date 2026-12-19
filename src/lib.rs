@@ -2,6 +2,7 @@ pub mod config;
 pub mod engines;
 mod hover_docs;
 pub mod languages;
+pub mod rendered_doc;
 pub mod storage;
 pub mod text_proc;
 pub mod tts;
@@ -116,6 +117,7 @@ pub struct TranslationPlugin {
     wotd_interval_minutes: u32,
     wotd_timer_bound_to_window: bool,
     last_doc_failed: bool,
+    rendered_docs: crate::rendered_doc::RenderedDocs,
 }
 
 impl TranslationPlugin {
@@ -1801,6 +1803,7 @@ pub fn refresh_status_menu(cfg: &TranslationConfig) {
 impl Plugin for TranslationPlugin {
     fn activate(&mut self, _ctx: &Context) -> Result<(), Error> {
         let cfg = TranslationConfig::load();
+        self.rendered_docs = crate::rendered_doc::RenderedDocs::load();
         self.ensure_cache(cfg.cache_ttl_hours);
         let _ = host::subscribe(EventKind::SettingsChanged);
         let _ = host::subscribe(EventKind::ContentTabAction);
@@ -1843,6 +1846,8 @@ impl Plugin for TranslationPlugin {
             "translate-doc" => self.handle_translate_doc_command(ctx, &cfg, arg),
             "toggle-doc-annotations" => self.handle_toggle_doc_annotations(ctx, &cfg),
             "translate-document" => self.handle_translate_document(ctx, &cfg),
+            "translate-rendered-doc" => self.handle_translate_rendered_doc(ctx, &cfg, arg),
+            "show-original-rendered-doc" => self.handle_show_original_rendered_doc(ctx, arg),
             "quick-translate" => self.handle_quick_translate(ctx, &cfg),
             "translate-clipboard" => self.handle_translate_clipboard(&cfg),
             "speak-selection" => self.handle_speak_selection(ctx, &cfg),
@@ -3250,6 +3255,88 @@ impl TranslationPlugin {
     }
 }
 
+impl TranslationPlugin {
+    /// Asks the IDE to ask this plugin's `rendered-doc` provider again for `path`.
+    fn refresh_rendered_docs(&self, ctx: &Invocation, path: &str) {
+        let Some(project) = ctx.project() else { return };
+        let Ok(root) = project.root() else { return };
+        let root = root.trim_end_matches(['/', '\\']);
+        let relative = path
+            .strip_prefix(root)
+            .map(|rest| rest.trim_start_matches(['/', '\\']).replace('\\', "/"))
+            .filter(|rest| !rest.is_empty());
+        let _ = project.refresh_rendered_docs(relative.as_deref());
+    }
+
+    /// "Translate Documentation" on a rendered doc comment: translates its rendered HTML
+    /// or shows the cached translation again, then re-renders the comment.
+    fn handle_translate_rendered_doc(
+        &mut self,
+        ctx: &Invocation,
+        cfg: &TranslationConfig,
+        arg: Option<&str>,
+    ) -> Result<Option<String>, Error> {
+        let doc = crate::rendered_doc::RenderedDocArg::parse(arg)?;
+        let key = doc.key();
+        let token = crate::rendered_doc::translator_token(cfg);
+        if self.rendered_docs.can_reuse(&key, &token) {
+            if self.rendered_docs.enable(&key) {
+                self.refresh_rendered_docs(ctx, &doc.path);
+            }
+            return Ok(None);
+        }
+        let protected = crate::rendered_doc::protect_html(&doc.html);
+        let translated = if !crate::rendered_doc::has_translatable_text(&protected) {
+            Ok(doc.html.clone())
+        } else {
+            self.translate_cached_or_live_ext(
+                &doc.html,
+                &protected.query,
+                &cfg.source_language,
+                &cfg.target_language,
+                cfg.engine,
+                cfg,
+                true,
+                false,
+            )
+            .map(|res| {
+                crate::rendered_doc::restore_html(&res.translation, &protected)
+                    .unwrap_or_else(|| doc.html.clone())
+            })
+        };
+        let (html, has_error) = match translated {
+            Ok(html) => (html, false),
+            Err(e) => (
+                crate::rendered_doc::error_html(&doc.html, &format!("{e}"), cfg.is_zh()),
+                true,
+            ),
+        };
+        self.rendered_docs
+            .store(&key, html, cfg.engine.as_str(), &token, has_error);
+        self.refresh_rendered_docs(ctx, &doc.path);
+        Ok(None)
+    }
+
+    /// "Show Original Documentation": hides the translation of the rendered doc comment.
+    fn handle_show_original_rendered_doc(
+        &mut self,
+        ctx: &Invocation,
+        arg: Option<&str>,
+    ) -> Result<Option<String>, Error> {
+        let doc = crate::rendered_doc::RenderedDocArg::parse(arg)?;
+        if self.rendered_docs.disable(&doc.key()) {
+            self.refresh_rendered_docs(ctx, &doc.path);
+        }
+        Ok(None)
+    }
+}
+
+impl openidea_plugin::rendered_doc::RenderedDocProvider for TranslationPlugin {
+    fn render(&mut self, doc: &openidea_plugin::rendered_doc::RenderedDoc) -> Option<String> {
+        self.rendered_docs.render(doc)
+    }
+}
+
 impl HoverProvider for TranslationPlugin {
     fn hover(&mut self, doc: &HoverDocument, at: Position) -> Option<Hover> {
         let cfg = TranslationConfig::load();
@@ -3972,6 +4059,7 @@ register_plugin!(
     search,
     hover_actions,
     hover_append,
+    rendered_doc,
     run_anything
 );
 
@@ -4436,6 +4524,118 @@ mod tests {
             .1;
         assert!(nb_msg.contains("# 笔记本标题"));
         assert!(nb_msg.contains("x = 1"));
+    }
+
+    #[test]
+    fn rendered_doc_translation_toggles_provider_html_and_refresh() {
+        let host = setup_host();
+        host.set_project_root(Some("/proj"));
+        let html = r#"<div class="cm-openidea-renderedDocBody"><p>The <code>String</code> class.</p></div>"#;
+        let protected = crate::rendered_doc::protect_html(html);
+        let translated = protected.query.replace("The ", "这个 ").replace(" class.", "类。");
+        host.on_fetch(move |_| {
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: ms_resp(&translated),
+            })
+        });
+        let mut plugin = TranslationPlugin::default();
+        let doc = openidea_plugin::rendered_doc::RenderedDoc {
+            path: "/proj/src/A.java".into(),
+            language: "java".into(),
+            style: "block".into(),
+            start: 0,
+            end: 12,
+            text: "/** The class. */".into(),
+            html: html.into(),
+        };
+        assert_eq!(plugin.rendered_docs.render(&doc), None);
+        let arg = json!({
+            "path": "/proj/src/A.java",
+            "language": "java",
+            "style": "block",
+            "start": 0,
+            "end": 12,
+            "text": "/** The class. */",
+            "html": html,
+        })
+        .to_string();
+
+        plugin
+            .run_command("translate-rendered-doc", &host.invocation(), Some(&arg))
+            .unwrap();
+        let shown = plugin.rendered_docs.render(&doc).expect("translated html");
+        assert!(shown.contains("这个"), "{shown}");
+        assert!(shown.contains("<code>String</code>"), "{shown}");
+        assert!(shown.contains("类。"), "{shown}");
+        assert_eq!(
+            host.rendered_doc_refreshes(),
+            vec![("/proj".to_owned(), Some("src/A.java".to_owned()))]
+        );
+        let fetches = host.fetches();
+
+        plugin
+            .run_command("show-original-rendered-doc", &host.invocation(), Some(&arg))
+            .unwrap();
+        assert_eq!(plugin.rendered_docs.render(&doc), None);
+        assert_eq!(host.rendered_doc_refreshes().len(), 2);
+
+        plugin
+            .run_command("translate-rendered-doc", &host.invocation(), Some(&arg))
+            .unwrap();
+        assert_eq!(
+            plugin.rendered_docs.render(&doc).as_deref(),
+            Some(shown.as_str())
+        );
+        assert_eq!(host.fetches(), fetches, "toggling back on reuses the translation");
+    }
+
+    #[test]
+    fn rendered_doc_translation_failure_shows_error_inline() {
+        let host = setup_host();
+        host.on_fetch(|_| {
+            Ok(HttpResponse {
+                status: 500,
+                headers: vec![],
+                body: b"boom".to_vec(),
+            })
+        });
+        let mut plugin = TranslationPlugin::default();
+        let html = "<p>The class.</p>";
+        let arg = json!({
+            "path": "/proj/src/A.java",
+            "language": "java",
+            "style": "block",
+            "start": 0,
+            "end": 12,
+            "text": "/** The class. */",
+            "html": html,
+        })
+        .to_string();
+        plugin
+            .run_command("translate-rendered-doc", &host.invocation(), Some(&arg))
+            .unwrap();
+        let doc = openidea_plugin::rendered_doc::RenderedDoc {
+            path: "/proj/src/A.java".into(),
+            language: "java".into(),
+            style: "block".into(),
+            start: 0,
+            end: 12,
+            text: "/** The class. */".into(),
+            html: html.into(),
+        };
+        let shown = plugin.rendered_docs.render(&doc).expect("error html");
+        assert!(shown.starts_with(html));
+        assert!(shown.contains("cm-openidea-renderedDocError"));
+        // A failed translation is retried by Translate Documentation, not reused.
+        let key = crate::rendered_doc::RenderedDocArg::parse(Some(&arg))
+            .unwrap()
+            .key();
+        assert!(!plugin.rendered_docs.can_reuse(
+            &key,
+            &crate::rendered_doc::translator_token(&TranslationConfig::load())
+        ));
     }
 
     #[test]
