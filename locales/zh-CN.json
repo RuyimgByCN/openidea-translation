@@ -188,5 +188,7 @@
   "Auto (Free Engines)": "自动（仅免费引擎）",
   "Auto (All Engines)": "自动（全部引擎）",
   "Cached Only": "仅缓存",
-  "Off": "关闭"
+  "Off": "关闭",
+  "Translate Documentation": "翻译文档",
+  "Show Original Documentation": "显示原文档"
 }

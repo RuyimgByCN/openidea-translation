@@ -1,3 +1,8 @@
+## 0.4.0（适配 OpenIDEA API 1.25）
+
+- 新增已渲染文档注释上的 **「翻译文档」/「显示原文档」** 切换：右键已渲染的文档注释即可原地翻译渲染后的 HTML（保留 `<code>`/`<pre>`、链接与格式的译文，不修改源码），再次点击可切回原文。基于 `rendered-doc` provider、`renderedDoc.context` 菜单与 `Project::refresh_rendered_docs`（API 1.25）；按注释缓存译文，引擎/语言未变时重新开启无需重新翻译，失败时原地显示错误信息。
+- 包含全部 0.3.2 修复。
+
 ## 0.3.2（适配 OpenIDEA v0.1.61 / API 1.24）
 
 - 修复行尾注释扫描 `find_trailing_comment_start`（`src/text_proc.rs`）在遇到全角 `＊` 或中文等多字节字符时按字节切片导致的 UTF-8 边界崩溃（感谢 `@shihuili1218` 贡献 #3）。

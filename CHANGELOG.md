@@ -1,3 +1,8 @@
+## 0.4.0 (OpenIDEA API 1.25)
+
+- Added **Translate Documentation / Show Original Documentation** on rendered doc comments (Render Documentation Comments): right-click a rendered comment to translate its HTML in place (translated prose, preserved `<code>`/`<pre>`, links and formatting), then toggle back to the original without changing the source. Uses the `rendered-doc` provider, `renderedDoc.context` menu and `Project::refresh_rendered_docs` (API 1.25). Translations are cached per comment, reused when toggling back on with the same engine/language pair, and failures show an inline error.
+- Includes all 0.3.2 fixes.
+
 ## 0.3.2 (OpenIDEA v0.1.61 / API 1.24)
 
 - Fixed a UTF-8 char-boundary panic in `find_trailing_comment_start` (`src/text_proc.rs`) when scanning lines containing multibyte characters such as fullwidth `＊` or CJK symbols outside comments (contributed by `@shihuili1218` in #3).
