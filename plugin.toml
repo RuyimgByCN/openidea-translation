@@ -1,12 +1,12 @@
 id = "ruyimg.translation"
 name = "Translation"
-version = "0.4.0"
+version = "0.4.1"
 description = "YiiGuxing TranslationPlugin for OpenIDEA: 7 translation engines with Multi-Engine Compare, Google spell check & Velocity OpenAI prompts, 6 TTS backends (Edge, Azure, Youdao, Google, OpenAI, Browser), multi-cursor Translate & Replace with naming styles & keepFormat, inline comment/doc & .ipynb translation with tag protection, Word Book with 7 export/import formats, Tag Manager & rendered doc translation toggle, Word of the Day (30 commands, 4 settings pages, zero high-risk permissions)."
 description-file = "DESCRIPTION.md"
 authors = ["ruyimg"]
 homepage = "https://github.com/RuyimgByCN/openidea-translation"
 license = "Apache-2.0"
-change-notes = "0.4.0 — OpenIDEA API 1.25: Translate Documentation / Show Original Documentation toggle on rendered doc comments in place, preserving code, markup and inline tags; improves the existing inline comment translation entry points."
+change-notes = "0.4.1 — Fix Translate Documentation / Show Original Documentation appearing greyed out in the rendered doc comment menu (move when clauses to the menu entries), on top of 0.4.0 rendered doc comment translation."
 change-notes-file = "CHANGELOG.md"
 categories = ["tools", "ai"]
 engines.openidea = "^1.25"
@@ -262,7 +262,6 @@ id = "translate-rendered-doc"
 title = "Translate Documentation"
 icon = "icons/translate.svg"
 category = "Translation"
-when = "editorRenderedDoc && !editorRenderedDocTranslated"
 hidden = true
 
 [[contributes.commands]]
@@ -270,7 +269,6 @@ id = "show-original-rendered-doc"
 title = "Show Original Documentation"
 icon = "icons/translate.svg"
 category = "Translation"
-when = "editorRenderedDoc && editorRenderedDocTranslated"
 hidden = true
 
 [[contributes.commands]]
@@ -405,10 +403,12 @@ command = "translate"
 [[contributes.menus]]
 menu = "renderedDoc.context"
 command = "translate-rendered-doc"
+when = "editorRenderedDoc && !editorRenderedDocTranslated"
 
 [[contributes.menus]]
 menu = "renderedDoc.context"
 command = "show-original-rendered-doc"
+when = "editorRenderedDoc && editorRenderedDocTranslated"
 
 [[contributes.menus]]
 menu = "editor.context"

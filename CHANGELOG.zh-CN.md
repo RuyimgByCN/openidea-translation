@@ -1,3 +1,7 @@
+## 0.4.1（适配 OpenIDEA API 1.25）
+
+- 修复已渲染文档注释右键菜单中 **「翻译文档」/「显示原文档」** 显示为灰色不可用的问题：将 `when` 条件从命令移到 `renderedDoc.context` 菜单项（`editorRenderedDoc`、`editorRenderedDocTranslated` 是菜单局部上下文键）。
+
 ## 0.4.0（适配 OpenIDEA API 1.25）
 
 - 新增已渲染文档注释上的 **「翻译文档」/「显示原文档」** 切换：右键已渲染的文档注释即可原地翻译渲染后的 HTML（保留 `<code>`/`<pre>`、链接与格式的译文，不修改源码），再次点击可切回原文。基于 `rendered-doc` provider、`renderedDoc.context` 菜单与 `Project::refresh_rendered_docs`（API 1.25）；按注释缓存译文，引擎/语言未变时重新开启无需重新翻译，失败时原地显示错误信息。

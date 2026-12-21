@@ -1,3 +1,7 @@
+## 0.4.1 (OpenIDEA API 1.25)
+
+- Fixed **Translate Documentation** / **Show Original Documentation** appearing greyed out in the rendered doc comment context menu: the `when` clauses moved from the commands to the `renderedDoc.context` menu entries, since `editorRenderedDoc` and `editorRenderedDocTranslated` are menu-local context keys.
+
 ## 0.4.0 (OpenIDEA API 1.25)
 
 - Added **Translate Documentation / Show Original Documentation** on rendered doc comments (Render Documentation Comments): right-click a rendered comment to translate its HTML in place (translated prose, preserved `<code>`/`<pre>`, links and formatting), then toggle back to the original without changing the source. Uses the `rendered-doc` provider, `renderedDoc.context` menu and `Project::refresh_rendered_docs` (API 1.25). Translations are cached per comment, reused when toggling back on with the same engine/language pair, and failures show an inline error.
