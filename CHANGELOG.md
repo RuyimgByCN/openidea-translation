@@ -1,3 +1,8 @@
+## 0.4.2 (OpenIDEA API 1.25)
+
+- Rendered doc comment translation now runs as a cancellable background task, so slow network calls no longer hit the 5-second command timeout and appear to do nothing.
+- Failed translations (including lost formatting placeholders or a failed refresh) are shown inline instead of silently leaving the original comment unchanged; placeholder restoration now tolerates spaces and full-width brackets.
+
 ## 0.4.1 (OpenIDEA API 1.25)
 
 - Fixed **Translate Documentation** / **Show Original Documentation** appearing greyed out in the rendered doc comment context menu: the `when` clauses moved from the commands to the `renderedDoc.context` menu entries, since `editorRenderedDoc` and `editorRenderedDocTranslated` are menu-local context keys.

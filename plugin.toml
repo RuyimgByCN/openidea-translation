@@ -1,12 +1,12 @@
 id = "ruyimg.translation"
 name = "Translation"
-version = "0.4.1"
+version = "0.4.2"
 description = "YiiGuxing TranslationPlugin for OpenIDEA: 7 translation engines with Multi-Engine Compare, Google spell check & Velocity OpenAI prompts, 6 TTS backends (Edge, Azure, Youdao, Google, OpenAI, Browser), multi-cursor Translate & Replace with naming styles & keepFormat, inline comment/doc & .ipynb translation with tag protection, Word Book with 7 export/import formats, Tag Manager & rendered doc translation toggle, Word of the Day (30 commands, 4 settings pages, zero high-risk permissions)."
 description-file = "DESCRIPTION.md"
 authors = ["ruyimg"]
 homepage = "https://github.com/RuyimgByCN/openidea-translation"
 license = "Apache-2.0"
-change-notes = "0.4.1 — Fix Translate Documentation / Show Original Documentation appearing greyed out in the rendered doc comment menu (move when clauses to the menu entries), on top of 0.4.0 rendered doc comment translation."
+change-notes = "0.4.2 — Rendered doc translation now runs as a cancellable background task (60s budget instead of 5s), reports placeholder/refresh failures inline instead of doing nothing, and tolerates spaced/full-width placeholders."
 change-notes-file = "CHANGELOG.md"
 categories = ["tools", "ai"]
 engines.openidea = "^1.25"

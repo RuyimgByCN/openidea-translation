@@ -351,7 +351,10 @@ pub(crate) fn protect_html(html: &str) -> ProtectedHtml {
 /// Writes the translation back into the markup. `None` when a placeholder was lost,
 /// duplicated or altered beyond recognition (the caller then keeps the original).
 pub(crate) fn restore_html(translated: &str, protected: &ProtectedHtml) -> Option<String> {
-    let pattern = format!(r"\[\[\s*{}(\d+)\s*\]\]", regex::escape(&protected.prefix));
+    let pattern = format!(
+        r"[\[［]\s*[\[［]\s*{}\s*(\d+)\s*[\]］]\s*[\]］]",
+        regex::escape(&protected.prefix)
+    );
     let re = Regex::new(&pattern).ok()?;
     let mut counts = vec![0usize; protected.tokens.len()];
     for caps in re.captures_iter(translated) {
@@ -420,6 +423,26 @@ mod tests {
         assert!(
             restored.contains("<dl class=\"cm-openidea-renderedDocSections\"><dt>Params:</dt>")
         );
+    }
+
+    #[test]
+    fn tolerates_spaces_and_full_width_brackets_in_placeholders() {
+        let p = protect_html("<p>The <code>String</code> class</p>");
+        let spaced = p
+            .query
+            .replace("[[", "[ [")
+            .replace("]]", " ] ]")
+            .replace("The ", "这个 ")
+            .replace(" class", " 类");
+        let restored = restore_html(&spaced, &p).unwrap();
+        assert!(restored.contains("这个 "), "{restored}");
+        assert!(restored.contains("<code>String</code>"), "{restored}");
+        assert!(restored.contains(" 类</p>"), "{restored}");
+        let full_width = spaced.replace("[ [", "［［").replace(" ] ]", "］］");
+        let restored = restore_html(&full_width, &p).unwrap();
+        assert!(restored.contains("这个 "), "{restored}");
+        assert!(restored.contains("<code>String</code>"), "{restored}");
+        assert!(restored.contains(" 类</p>"), "{restored}");
     }
 
     #[test]

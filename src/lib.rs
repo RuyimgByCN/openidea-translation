@@ -3257,15 +3257,17 @@ impl TranslationPlugin {
 
 impl TranslationPlugin {
     /// Asks the IDE to ask this plugin's `rendered-doc` provider again for `path`.
-    fn refresh_rendered_docs(&self, ctx: &Invocation, path: &str) {
-        let Some(project) = ctx.project() else { return };
-        let Ok(root) = project.root() else { return };
+    fn refresh_rendered_docs(&self, ctx: &Invocation, path: &str) -> Result<(), Error> {
+        let project = ctx
+            .project()
+            .ok_or_else(|| Error::Invalid("No project is open".into()))?;
+        let root = project.root()?;
         let root = root.trim_end_matches(['/', '\\']);
         let relative = path
             .strip_prefix(root)
             .map(|rest| rest.trim_start_matches(['/', '\\']).replace('\\', "/"))
             .filter(|rest| !rest.is_empty());
-        let _ = project.refresh_rendered_docs(relative.as_deref());
+        project.refresh_rendered_docs(relative.as_deref())
     }
 
     /// "Translate Documentation" on a rendered doc comment: translates its rendered HTML
@@ -3280,14 +3282,32 @@ impl TranslationPlugin {
         let key = doc.key();
         let token = crate::rendered_doc::translator_token(cfg);
         if self.rendered_docs.can_reuse(&key, &token) {
-            if self.rendered_docs.enable(&key) {
-                self.refresh_rendered_docs(ctx, &doc.path);
-            }
+            self.rendered_docs.enable(&key);
+            self.refresh_rendered_docs(ctx, &doc.path)?;
             return Ok(None);
         }
+        let task = host::begin_task(
+            if cfg.is_zh() {
+                "正在翻译文档注释..."
+            } else {
+                "Translating documentation..."
+            },
+            true,
+        );
+        if task.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        task.report(0, Some(1), None);
         let protected = crate::rendered_doc::protect_html(&doc.html);
         let translated = if !crate::rendered_doc::has_translatable_text(&protected) {
-            Ok(doc.html.clone())
+            Err(Error::Failed(
+                if cfg.is_zh() {
+                    "没有可翻译的文本"
+                } else {
+                    "Nothing to translate"
+                }
+                .into(),
+            ))
         } else {
             self.translate_cached_or_live_ext(
                 &doc.html,
@@ -3299,11 +3319,23 @@ impl TranslationPlugin {
                 true,
                 false,
             )
-            .map(|res| {
-                crate::rendered_doc::restore_html(&res.translation, &protected)
-                    .unwrap_or_else(|| doc.html.clone())
+            .and_then(|res| {
+                crate::rendered_doc::restore_html(&res.translation, &protected).ok_or_else(|| {
+                    Error::Failed(
+                        if cfg.is_zh() {
+                            "翻译结果丢失了格式占位符，请重试或切换翻译引擎"
+                        } else {
+                            "The translation lost formatting placeholders; retry or switch engines"
+                        }
+                        .into(),
+                    )
+                })
             })
         };
+        task.report(1, Some(1), None);
+        if task.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         let (html, has_error) = match translated {
             Ok(html) => (html, false),
             Err(e) => (
@@ -3313,7 +3345,7 @@ impl TranslationPlugin {
         };
         self.rendered_docs
             .store(&key, html, cfg.engine.as_str(), &token, has_error);
-        self.refresh_rendered_docs(ctx, &doc.path);
+        self.refresh_rendered_docs(ctx, &doc.path)?;
         Ok(None)
     }
 
@@ -3325,7 +3357,7 @@ impl TranslationPlugin {
     ) -> Result<Option<String>, Error> {
         let doc = crate::rendered_doc::RenderedDocArg::parse(arg)?;
         if self.rendered_docs.disable(&doc.key()) {
-            self.refresh_rendered_docs(ctx, &doc.path);
+            self.refresh_rendered_docs(ctx, &doc.path)?;
         }
         Ok(None)
     }
