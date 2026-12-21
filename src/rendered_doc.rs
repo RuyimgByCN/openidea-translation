@@ -1,4 +1,4 @@
-//! Rendered doc comment translation (`rendered-doc` provider, API 1.26).
+//! Rendered doc comment translation (`rendered-doc` provider, API 1.25).
 //!
 //! Like TranslationPlugin's "Translate Documentation" action in JetBrains IDEs:
 //! the IDE renders a doc comment, the user toggles its translation from the
