@@ -158,7 +158,7 @@
     "inlineAnnotationColor": {
       "type": "string",
       "title": "Inline annotation text color",
-      "description": "Custom hex color used for inline translated comment annotations in the editor.",
+      "description": "Custom hex color used for inline translated comment annotations in the editor. Keep the default (#6A9955) to adapt automatically to the active light or dark theme.",
       "presentation": "color",
       "default": "#6A9955",
       "when": { "key": "showDocAnnotations", "equals": true },

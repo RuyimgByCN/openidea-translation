@@ -34,15 +34,16 @@ use openidea_plugin::providers::{CodeAction, Document as ProviderDocument, Provi
 use openidea_plugin::search::{SearchItem, SearchPage, SearchProvider, SearchTarget};
 use openidea_plugin::views::{TabBadge, TabPlacement, View, ViewEvent, Viewport, Views, WebTab};
 use openidea_plugin::{
-    ActionableDecoration, CardAction, ContentAction, ContentDiff, ContentTab, ContentTabAction,
-    ContentTabReply, Context, DecorationColors, Error, Event, EventKind, FileDialog, FileFilter,
+    Appearance, CardAction, ContentAction, ContentDiff, ContentTab, ContentTabAction,
+    ContentTabReply, Context, DecorationColors, DecorationFont, DecorationFontFamily,
+    DecorationFontStyle, Error, Event, EventKind, FileDialog, FileFilter, FontDecoration,
     Invocation, LogLevel, NotificationAction, NotificationLevel, PickItem, Plugin, Position,
     Range, RunAnything, RunAnythingItem, StatusItem, StatusMenuEntry, TextEdit, TextEditor,
     host, register_plugin,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 pub const VIEW: &str = "translation";
 pub const VIEW_DOC_TAB: &str = "translation-doc-tab";
@@ -50,9 +51,46 @@ pub const VIEW_POPUP: &str = "translation-popup";
 pub const VIEW_DIALOG_QUICK: &str = "quick-translate";
 pub const VIEW_DIALOG_WOTD: &str = "word-of-the-day";
 const WOTD_TIMER_ID: &str = "translation-wotd-reminder";
+const RENDERED_DOC_TASK_ID: &str = "translation-rendered-doc";
+const RENDERED_DOC_TIMER_ID: &str = "translation-rendered-doc-step";
+const RENDERED_DOC_STEP_DELAY_MS: u32 = 250;
+const CALL_BUDGET_MARGIN_MS: u32 = 800;
+const DEFAULT_INLINE_COLOR_LIGHT: &str = "#2e7d32";
+const DEFAULT_INLINE_COLOR_DARK: &str = "#85c46c";
 pub const STATUS_ID: &str = "translation";
 pub const DECORATION_SET_COMMENTS: &str = "translation-comments";
 const MAX_TRANSLATE_BYTES: usize = 32_768;
+
+fn call_budget_low(margin_ms: u32) -> bool {
+    let budget = host::call_budget();
+    budget.interrupt_ms <= margin_ms || budget.answer_ms.is_some_and(|ms| ms <= margin_ms)
+}
+
+fn resolve_inline_annotation_color(cfg: &TranslationConfig) -> String {
+    let custom = cfg.inline_annotation_color.trim();
+    if !custom.is_empty() && !custom.eq_ignore_ascii_case("#6A9955") {
+        return custom.to_owned();
+    }
+    match host::appearance() {
+        Appearance::Light => DEFAULT_INLINE_COLOR_LIGHT.to_owned(),
+        Appearance::Dark => DEFAULT_INLINE_COLOR_DARK.to_owned(),
+    }
+}
+
+struct PendingRenderedDocItem {
+    key: String,
+    path: String,
+    html: String,
+    token: String,
+    protected: crate::rendered_doc::ProtectedHtml,
+}
+
+struct RenderedDocJob {
+    task: Option<host::Task>,
+    queue: VecDeque<PendingRenderedDocItem>,
+    completed: u32,
+    total: u32,
+}
 
 #[derive(Clone, Debug)]
 struct TargetContext {
@@ -118,6 +156,7 @@ pub struct TranslationPlugin {
     wotd_timer_bound_to_window: bool,
     last_doc_failed: bool,
     rendered_docs: crate::rendered_doc::RenderedDocs,
+    rendered_doc_job: Option<RenderedDocJob>,
 }
 
 impl TranslationPlugin {
@@ -1096,6 +1135,7 @@ impl TranslationPlugin {
         let path = editor.path();
 
         if self.annotated_files.remove(&path) {
+            let _ = host::set_font_decorations(&path, DECORATION_SET_COMMENTS, &[]);
             let _ = host::set_actionable_decorations(&path, DECORATION_SET_COMMENTS, &[]);
             let _ = host::set_styled_decorations(&path, DECORATION_SET_COMMENTS, &[]);
             let _ = host::set_decorations(&path, DECORATION_SET_COMMENTS, &[]);
@@ -1122,11 +1162,17 @@ impl TranslationPlugin {
             }));
         }
 
-        let translated = self.translate_comment_blocks(&blocks, cfg)?;
-        let fg_color = (!cfg.inline_annotation_color.trim().is_empty())
-            .then(|| cfg.inline_annotation_color.trim().to_owned());
+        let (translated, paused_for_budget) = self.translate_comment_blocks(&blocks, cfg)?;
+        if translated.is_empty() && paused_for_budget {
+            return Ok(Some(if cfg.is_zh() {
+                "调用时间预算不足，已暂停注释翻译".into()
+            } else {
+                "Paused comment translation to stay within call budget".into()
+            }));
+        }
+        let fg_color = resolve_inline_annotation_color(cfg);
         let zh = cfg.is_zh();
-        let decorations: Vec<ActionableDecoration> = translated
+        let decorations: Vec<FontDecoration> = translated
             .iter()
             .map(|item| {
                 let single_line = item
@@ -1139,7 +1185,7 @@ impl TranslationPlugin {
                     .iter()
                     .find(|b| b.start_line == item.start_line)
                     .map_or_else(|| Position::new(item.end_line, 0), |b| b.range.end);
-                ActionableDecoration {
+                FontDecoration {
                     range: Range::new(end_pos, end_pos),
                     style: "muted".into(),
                     hover: Some(format!(
@@ -1153,8 +1199,8 @@ impl TranslationPlugin {
                         item.translation
                     )),
                     after: Some(format!("  // {clipped}")),
-                    colors: fg_color.as_ref().map(|fg| DecorationColors {
-                        foreground: Some(fg.clone()),
+                    colors: Some(DecorationColors {
+                        foreground: Some(fg_color.clone()),
                         background: None,
                     }),
                     actions: vec![
@@ -1190,11 +1236,17 @@ impl TranslationPlugin {
                             argument: None,
                         },
                     ],
+                    font: Some(DecorationFont {
+                        family: Some(DecorationFontFamily::Ui),
+                        size_percent: Some(92),
+                        weight: None,
+                        style: Some(DecorationFontStyle::Italic),
+                    }),
                 }
             })
             .collect();
 
-        host::set_actionable_decorations(&path, DECORATION_SET_COMMENTS, &decorations)?;
+        host::set_font_decorations(&path, DECORATION_SET_COMMENTS, &decorations)?;
         self.annotated_files.insert(path.clone());
         let _ = host::post_view_message(
             VIEW,
@@ -1203,10 +1255,25 @@ impl TranslationPlugin {
                 "active": true,
                 "path": path,
                 "items": translated,
+                "paused": paused_for_budget,
             })
             .to_string(),
         );
-        Ok(Some(if cfg.is_zh() {
+        Ok(Some(if paused_for_budget {
+            if cfg.is_zh() {
+                format!(
+                    "已为 {}/{} 条注释添加行内翻译（为避免超时已暂停）",
+                    decorations.len(),
+                    blocks.len()
+                )
+            } else {
+                format!(
+                    "Annotated {}/{} comment block(s) (paused to stay within call budget)",
+                    decorations.len(),
+                    blocks.len()
+                )
+            }
+        } else if cfg.is_zh() {
             format!("已为 {} 条注释添加行内翻译", decorations.len())
         } else {
             format!("Annotated {} comment block(s)", decorations.len())
@@ -1217,7 +1284,7 @@ impl TranslationPlugin {
         &mut self,
         blocks: &[CommentBlock],
         cfg: &TranslationConfig,
-    ) -> Result<Vec<TranslatedCommentItem>, Error> {
+    ) -> Result<(Vec<TranslatedCommentItem>, bool), Error> {
         let task = host::begin_task(
             if cfg.is_zh() {
                 "正在翻译文档注释..."
@@ -1228,9 +1295,23 @@ impl TranslationPlugin {
         );
         let total = blocks.len() as u32;
         let mut out = Vec::with_capacity(blocks.len());
+        let mut paused_for_budget = false;
         for (idx, block) in blocks.iter().enumerate() {
             if task.is_cancelled() {
                 return Err(Error::Cancelled);
+            }
+            if call_budget_low(CALL_BUDGET_MARGIN_MS) {
+                paused_for_budget = true;
+                task.report(
+                    idx as u32,
+                    Some(total),
+                    Some(if cfg.is_zh() {
+                        "时间预算不足，已暂停"
+                    } else {
+                        "Paused to stay within call budget"
+                    }),
+                );
+                break;
             }
             task.report(idx as u32, Some(total), None);
             let cleaned = apply_ignore_regexp(&block.clean_text, &cfg.ignore_regexp);
@@ -1262,8 +1343,10 @@ impl TranslationPlugin {
                 translation: res.translation,
             });
         }
-        task.report(total, Some(total), None);
-        Ok(out)
+        if !paused_for_budget {
+            task.report(total, Some(total), None);
+        }
+        Ok((out, paused_for_budget))
     }
 
     fn translate_chunk_text(
@@ -1308,9 +1391,10 @@ impl TranslationPlugin {
         is_ipynb: bool,
         is_markdown: bool,
         cfg: &TranslationConfig,
-    ) -> Result<(String, String, String), Error> {
+    ) -> Result<(String, String, String, bool), Error> {
         let mut resolved_src = cfg.source_language.clone();
         let mut resolved_tgt = cfg.target_language.clone();
+        let mut paused_for_budget = false;
 
         let translated_buf = if is_ipynb {
             let cells = extract_ipynb_markdown_cells(text).map_err(Error::Invalid)?;
@@ -1333,11 +1417,29 @@ impl TranslationPlugin {
                 if task.is_cancelled() {
                     return Err(Error::Cancelled);
                 }
+                if call_budget_low(CALL_BUDGET_MARGIN_MS) {
+                    paused_for_budget = true;
+                    task.report(
+                        idx as u32,
+                        Some(total),
+                        Some(if cfg.is_zh() {
+                            "时间预算不足，已保留剩余单元格原文"
+                        } else {
+                            "Paused to stay within call budget"
+                        }),
+                    );
+                    break;
+                }
                 task.report(idx as u32, Some(total), None);
                 let cell_chunks = chunk_document_for_translation(&cell.source, "markdown", 1_600);
                 let mut cell_out = String::new();
                 for c in cell_chunks {
                     if !c.translatable || c.text.trim().is_empty() {
+                        cell_out.push_str(&c.text);
+                        continue;
+                    }
+                    if paused_for_budget || call_budget_low(CALL_BUDGET_MARGIN_MS) {
+                        paused_for_budget = true;
                         cell_out.push_str(&c.text);
                         continue;
                     }
@@ -1353,8 +1455,13 @@ impl TranslationPlugin {
                     }
                 }
                 replacements.push((cell.cell_index, cell_out));
+                if paused_for_budget {
+                    break;
+                }
             }
-            task.report(total, Some(total), None);
+            if !paused_for_budget {
+                task.report(total, Some(total), None);
+            }
             apply_ipynb_translations(
                 text,
                 &replacements,
@@ -1388,6 +1495,22 @@ impl TranslationPlugin {
                     out_buf.push_str(&chunk.text);
                     continue;
                 }
+                if paused_for_budget || call_budget_low(CALL_BUDGET_MARGIN_MS) {
+                    if !paused_for_budget {
+                        paused_for_budget = true;
+                        task.report(
+                            done,
+                            Some(translatable_count.max(1)),
+                            Some(if cfg.is_zh() {
+                                "时间预算不足，已保留剩余段落原文"
+                            } else {
+                                "Paused to stay within call budget"
+                            }),
+                        );
+                    }
+                    out_buf.push_str(&chunk.text);
+                    continue;
+                }
                 let leading_ws_len = chunk.text.len() - chunk.text.trim_start().len();
                 let trailing_ws_len = chunk.text.len() - chunk.text.trim_end().len();
                 let core = chunk.text.trim();
@@ -1416,7 +1539,7 @@ impl TranslationPlugin {
             out_buf
         };
 
-        Ok((translated_buf, resolved_src, resolved_tgt))
+        Ok((translated_buf, resolved_src, resolved_tgt, paused_for_budget))
     }
 
     fn handle_translate_document(
@@ -1449,7 +1572,7 @@ impl TranslationPlugin {
             }),
         );
 
-        let (translated_buf, resolved_src, resolved_tgt) =
+        let (translated_buf, resolved_src, resolved_tgt, paused_for_budget) =
             match self.translate_document_inner(&doc.text, &lang, is_ipynb, is_markdown, cfg) {
                 Ok(ok) => ok,
                 Err(err) => {
@@ -1544,9 +1667,26 @@ impl TranslationPlugin {
             (!short_tgt.is_empty()).then_some(short_tgt.as_str()),
             Some(&done_tooltip),
         );
+        if paused_for_budget {
+            host::notify(
+                NotificationLevel::Warning,
+                if zh { "文档翻译已暂停" } else { "Document Translation Paused" },
+                if zh {
+                    "为避免超出调用时间预算，已保留剩余段落原文。"
+                } else {
+                    "Paused before hitting the call time budget; remaining sections kept original."
+                },
+            );
+        }
         self.broadcast_view_and_tabs(&doc_payload_str);
         Ok(if !cfg.open_doc_preview_tab {
-            Some(if zh {
+            Some(if paused_for_budget {
+                if zh {
+                    format!("已部分完成文档翻译：{base_name}（时间预算不足已暂停）")
+                } else {
+                    format!("Partially translated document: {base_name} (paused for call budget)")
+                }
+            } else if zh {
                 format!("已完成文档翻译：{base_name}")
             } else {
                 format!("Translated document: {base_name}")
@@ -2170,9 +2310,15 @@ impl Plugin for TranslationPlugin {
                     self.last_doc_failed = false;
                     self.sync_doc_tab_badge(TabBadge::None, None, None);
                     self.wotd_timer_bound_to_window = false;
+                    host::cancel_schedule(RENDERED_DOC_TIMER_ID);
+                    self.rendered_doc_job = None;
                     if self.popup_visible {
                         self.set_popup_visible(false);
                     }
+                }
+                Event::Timer(id) if id == RENDERED_DOC_TIMER_ID => {
+                    let cfg = TranslationConfig::load();
+                    let _ = self.step_rendered_doc_job(ctx, &cfg);
                 }
                 Event::Timer(id) if id == WOTD_TIMER_ID => {
                     let mut cfg = TranslationConfig::load();
@@ -2208,7 +2354,14 @@ impl Plugin for TranslationPlugin {
                     }
                 }
                 Event::Other { kind, data } => {
-                    if kind == "caret-moved" {
+                    if kind == "task-cancelled" {
+                        let task_id = serde_json::from_str::<String>(data)
+                            .unwrap_or_else(|_| data.trim().trim_matches('"').to_owned());
+                        if task_id == RENDERED_DOC_TASK_ID {
+                            host::cancel_schedule(RENDERED_DOC_TIMER_ID);
+                            self.rendered_doc_job = None;
+                        }
+                    } else if kind == "caret-moved" {
                         if self.popup_visible {
                             self.set_popup_visible(false);
                         }
@@ -3140,6 +3293,8 @@ impl TranslationPlugin {
             }
             "doc-clear-annotations" => {
                 for path in self.annotated_files.drain() {
+                    let _ = host::set_font_decorations(&path, DECORATION_SET_COMMENTS, &[]);
+                    let _ = host::set_actionable_decorations(&path, DECORATION_SET_COMMENTS, &[]);
                     let _ = host::set_decorations(&path, DECORATION_SET_COMMENTS, &[]);
                 }
                 let _ = host::clear_decorations(DECORATION_SET_COMMENTS);
@@ -3272,6 +3427,8 @@ impl TranslationPlugin {
 
     /// "Translate Documentation" on a rendered doc comment: translates its rendered HTML
     /// or shows the cached translation again, then re-renders the comment.
+    /// Uses a window-bound detached task and call-budget checks so multi-step / queued
+    /// translations show persistent cancellable status-bar progress across timer ticks.
     fn handle_translate_rendered_doc(
         &mut self,
         ctx: &Invocation,
@@ -3286,67 +3443,168 @@ impl TranslationPlugin {
             self.refresh_rendered_docs(ctx, &doc.path)?;
             return Ok(None);
         }
-        let task = host::begin_task(
-            if cfg.is_zh() {
+        let protected = crate::rendered_doc::protect_html(&doc.html);
+        if !crate::rendered_doc::has_translatable_text(&protected) {
+            let msg = if cfg.is_zh() {
+                "没有可翻译的文本"
+            } else {
+                "Nothing to translate"
+            };
+            let err_html = crate::rendered_doc::error_html(&doc.html, msg, cfg.is_zh());
+            self.rendered_docs
+                .store(&key, err_html, cfg.engine.as_str(), &token, true);
+            self.refresh_rendered_docs(ctx, &doc.path)?;
+            return Ok(None);
+        }
+
+        let title = if cfg.is_zh() {
+            "正在翻译文档注释..."
+        } else {
+            "Translating documentation..."
+        };
+        let job = self.rendered_doc_job.get_or_insert_with(|| {
+            let task = host::begin_detached_task(RENDERED_DOC_TASK_ID, title).ok();
+            RenderedDocJob {
+                task,
+                queue: VecDeque::new(),
+                completed: 0,
+                total: 0,
+            }
+        });
+        if !job.queue.iter().any(|item| item.key == key) {
+            job.queue.push_back(PendingRenderedDocItem {
+                key,
+                path: doc.path,
+                html: doc.html,
+                token,
+                protected,
+            });
+            job.total += 1;
+        }
+        self.step_rendered_doc_job(ctx, cfg)
+    }
+
+    fn step_rendered_doc_job(
+        &mut self,
+        ctx: &Invocation,
+        cfg: &TranslationConfig,
+    ) -> Result<Option<String>, Error> {
+        // Fallback when `begin_detached_task` failed (e.g. detached-task limit reached):
+        // keep any call-scoped `begin_task` handle strictly local to this tick.
+        let call_task = if self
+            .rendered_doc_job
+            .as_ref()
+            .is_some_and(|job| job.task.is_none())
+        {
+            let title = if cfg.is_zh() {
                 "正在翻译文档注释..."
             } else {
                 "Translating documentation..."
-            },
-            true,
-        );
-        if task.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
-        task.report(0, Some(1), None);
-        let protected = crate::rendered_doc::protect_html(&doc.html);
-        let translated = if !crate::rendered_doc::has_translatable_text(&protected) {
-            Err(Error::Failed(
-                if cfg.is_zh() {
-                    "没有可翻译的文本"
-                } else {
-                    "Nothing to translate"
-                }
-                .into(),
-            ))
+            };
+            Some(host::begin_task(title, true))
         } else {
-            self.translate_cached_or_live_ext(
-                &doc.html,
-                &protected.query,
-                &cfg.source_language,
-                &cfg.target_language,
-                cfg.engine,
-                cfg,
-                true,
-                false,
-            )
-            .and_then(|res| {
-                crate::rendered_doc::restore_html(&res.translation, &protected).ok_or_else(|| {
-                    Error::Failed(
-                        if cfg.is_zh() {
-                            "翻译结果丢失了格式占位符，请重试或切换翻译引擎"
-                        } else {
-                            "The translation lost formatting placeholders; retry or switch engines"
-                        }
-                        .into(),
-                    )
-                })
-            })
+            None
         };
-        task.report(1, Some(1), None);
-        if task.is_cancelled() {
-            return Err(Error::Cancelled);
+
+        loop {
+            let next_item = {
+                let Some(job) = self.rendered_doc_job.as_mut() else {
+                    return Ok(None);
+                };
+                if job
+                    .task
+                    .as_ref()
+                    .or(call_task.as_ref())
+                    .is_some_and(host::Task::is_cancelled)
+                {
+                    host::cancel_schedule(RENDERED_DOC_TIMER_ID);
+                    self.rendered_doc_job = None;
+                    return Err(Error::Cancelled);
+                }
+                if job.queue.is_empty() {
+                    host::cancel_schedule(RENDERED_DOC_TIMER_ID);
+                    self.rendered_doc_job = None;
+                    return Ok(None);
+                }
+                if call_budget_low(CALL_BUDGET_MARGIN_MS) {
+                    if let Some(task) = job.task.as_ref().or(call_task.as_ref()) {
+                        task.report(
+                            job.completed,
+                            Some(job.total.max(1)),
+                            Some(if cfg.is_zh() {
+                                "后台继续翻译文档…"
+                            } else {
+                                "Continuing in background..."
+                            }),
+                        );
+                    }
+                    let _ = host::schedule(RENDERED_DOC_TIMER_ID, RENDERED_DOC_STEP_DELAY_MS);
+                    return Ok(None);
+                }
+                if let Some(task) = job.task.as_ref().or(call_task.as_ref()) {
+                    task.report(job.completed, Some(job.total.max(1)), None);
+                }
+                job.queue.pop_front()
+            };
+
+            let Some(item) = next_item else {
+                continue;
+            };
+
+            let translated = self
+                .translate_cached_or_live_ext(
+                    &item.html,
+                    &item.protected.query,
+                    &cfg.source_language,
+                    &cfg.target_language,
+                    cfg.engine,
+                    cfg,
+                    true,
+                    false,
+                )
+                .and_then(|res| {
+                    crate::rendered_doc::restore_html(&res.translation, &item.protected)
+                        .ok_or_else(|| {
+                            Error::Failed(
+                                if cfg.is_zh() {
+                                    "翻译结果丢失了格式占位符，请重试或切换翻译引擎"
+                                } else {
+                                    "The translation lost formatting placeholders; retry or switch engines"
+                                }
+                                .into(),
+                            )
+                        })
+                });
+
+            if self.rendered_doc_job.as_ref().is_none_or(|job| {
+                job.task
+                    .as_ref()
+                    .or(call_task.as_ref())
+                    .is_some_and(host::Task::is_cancelled)
+            }) {
+                host::cancel_schedule(RENDERED_DOC_TIMER_ID);
+                self.rendered_doc_job = None;
+                return Err(Error::Cancelled);
+            }
+
+            let (html, has_error) = match translated {
+                Ok(html) => (html, false),
+                Err(e) => (
+                    crate::rendered_doc::error_html(&item.html, &format!("{e}"), cfg.is_zh()),
+                    true,
+                ),
+            };
+            self.rendered_docs
+                .store(&item.key, html, cfg.engine.as_str(), &item.token, has_error);
+            self.refresh_rendered_docs(ctx, &item.path)?;
+
+            if let Some(job) = self.rendered_doc_job.as_mut() {
+                job.completed += 1;
+                if let Some(task) = job.task.as_ref().or(call_task.as_ref()) {
+                    task.report(job.completed, Some(job.total.max(1)), None);
+                }
+            }
         }
-        let (html, has_error) = match translated {
-            Ok(html) => (html, false),
-            Err(e) => (
-                crate::rendered_doc::error_html(&doc.html, &format!("{e}"), cfg.is_zh()),
-                true,
-            ),
-        };
-        self.rendered_docs
-            .store(&key, html, cfg.engine.as_str(), &token, has_error);
-        self.refresh_rendered_docs(ctx, &doc.path)?;
-        Ok(None)
     }
 
     /// "Show Original Documentation": hides the translation of the rendered doc comment.
@@ -3356,7 +3614,15 @@ impl TranslationPlugin {
         arg: Option<&str>,
     ) -> Result<Option<String>, Error> {
         let doc = crate::rendered_doc::RenderedDocArg::parse(arg)?;
-        if self.rendered_docs.disable(&doc.key()) {
+        let key = doc.key();
+        if let Some(job) = self.rendered_doc_job.as_mut() {
+            job.queue.retain(|item| item.key != key);
+            if job.queue.is_empty() {
+                host::cancel_schedule(RENDERED_DOC_TIMER_ID);
+                self.rendered_doc_job = None;
+            }
+        }
+        if self.rendered_docs.disable(&key) {
             self.refresh_rendered_docs(ctx, &doc.path)?;
         }
         Ok(None)
@@ -3995,6 +4261,9 @@ impl TranslationPlugin {
             self.pretranslated_files.insert(path, file_hash);
             return;
         }
+        if call_budget_low(CALL_BUDGET_MARGIN_MS) {
+            return;
+        }
 
         let joined_query = if batch.len() == 1 {
             batch[0].2.clone()
@@ -4378,7 +4647,7 @@ mod tests {
 
         let mut plugin = TranslationPlugin::default();
         plugin.run_command("toggle-doc-annotations", &host.invocation(), None).unwrap();
-        let decs = host.actionable_decorations();
+        let decs = host.font_decorations();
         let items = decs
             .get(&(DECORATION_SET_COMMENTS.into(), "/proj/src/db.rs".into()))
             .unwrap();
@@ -4388,14 +4657,23 @@ mod tests {
         assert!(items[0].markdown_hover.as_deref().unwrap_or("").contains("**Translation"));
         assert_eq!(
             items[0].colors.as_ref().and_then(|c| c.foreground.as_deref()),
-            Some("#6a9955")
+            Some(DEFAULT_INLINE_COLOR_LIGHT)
+        );
+        assert_eq!(
+            items[0].font,
+            Some(DecorationFont {
+                family: Some(DecorationFontFamily::Ui),
+                size_percent: Some(92),
+                weight: None,
+                style: Some(DecorationFontStyle::Italic),
+            })
         );
         assert!(items[0].actions.iter().any(|a| a.command == "open-panel"));
         assert!(items[0].actions.iter().any(|a| a.command == "translate-doc"));
         assert!(items[0].actions.iter().any(|a| a.command == "toggle-doc-annotations"));
 
         plugin.run_command("toggle-doc-annotations", &host.invocation(), None).unwrap();
-        let decs_after = host.actionable_decorations();
+        let decs_after = host.font_decorations();
         assert!(
             decs_after
                 .get(&(DECORATION_SET_COMMENTS.into(), "/proj/src/db.rs".into()))
@@ -5287,5 +5565,206 @@ mod tests {
             &inv,
         );
         assert!(!host.timers().contains_key(WOTD_TIMER_ID));
+    }
+
+    #[test]
+    fn inline_annotations_follow_appearance_and_custom_color_with_font_overrides() {
+        let host = setup_host();
+        host.set_project_root(Some("/proj"));
+        host.on_fetch(|_| {
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: ms_resp("解析配置文件"),
+            })
+        });
+        host.open_editor(
+            "/proj/src/cfg.rs",
+            "rust",
+            "// Parse configuration file\nfn load() {}\n",
+            &[(0, 0, 0, 0)],
+        );
+
+        let mut plugin = TranslationPlugin::default();
+
+        // Dark appearance uses the dark-theme default color.
+        host.set_appearance(Appearance::Dark);
+        plugin
+            .run_command("toggle-doc-annotations", &host.invocation(), None)
+            .unwrap();
+        let dark_decs = host.font_decorations();
+        let dark_items = dark_decs
+            .get(&(DECORATION_SET_COMMENTS.into(), "/proj/src/cfg.rs".into()))
+            .unwrap();
+        assert_eq!(
+            dark_items[0].colors.as_ref().and_then(|c| c.foreground.as_deref()),
+            Some(DEFAULT_INLINE_COLOR_DARK)
+        );
+        assert_eq!(
+            dark_items[0].font,
+            Some(DecorationFont {
+                family: Some(DecorationFontFamily::Ui),
+                size_percent: Some(92),
+                weight: None,
+                style: Some(DecorationFontStyle::Italic),
+            })
+        );
+
+        // Toggle off, then switch to Light appearance.
+        plugin
+            .run_command("toggle-doc-annotations", &host.invocation(), None)
+            .unwrap();
+        host.set_appearance(Appearance::Light);
+        plugin
+            .run_command("toggle-doc-annotations", &host.invocation(), None)
+            .unwrap();
+        let light_decs = host.font_decorations();
+        let light_items = light_decs
+            .get(&(DECORATION_SET_COMMENTS.into(), "/proj/src/cfg.rs".into()))
+            .unwrap();
+        assert_eq!(
+            light_items[0].colors.as_ref().and_then(|c| c.foreground.as_deref()),
+            Some(DEFAULT_INLINE_COLOR_LIGHT)
+        );
+
+        // Custom inlineAnnotationColor overrides appearance default.
+        plugin
+            .run_command("toggle-doc-annotations", &host.invocation(), None)
+            .unwrap();
+        host.set_setting("inlineAnnotationColor", "\"#3366CC\"");
+        plugin
+            .run_command("toggle-doc-annotations", &host.invocation(), None)
+            .unwrap();
+        let custom_decs = host.font_decorations();
+        let custom_items = custom_decs
+            .get(&(DECORATION_SET_COMMENTS.into(), "/proj/src/cfg.rs".into()))
+            .unwrap();
+        assert_eq!(
+            custom_items[0].colors.as_ref().and_then(|c| c.foreground.as_deref()),
+            Some("#3366cc")
+        );
+    }
+
+    #[test]
+    fn batch_translation_pauses_gracefully_when_call_budget_is_low() {
+        let host = setup_host();
+        host.set_project_root(Some("/proj"));
+        host.set_setting("openDocPreviewTab", "false");
+        host.on_fetch(|_| {
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: ms_resp("已翻译段落"),
+            })
+        });
+        host.open_editor(
+            "/proj/README.md",
+            "markdown",
+            "First paragraph to translate.\n\nSecond paragraph to translate.\n",
+            &[(0, 0, 0, 0)],
+        );
+
+        // Exhaust call budget below CALL_BUDGET_MARGIN_MS so document translation pauses cleanly.
+        host.set_call_budget(Some(200), 5000);
+        let mut plugin = TranslationPlugin::default();
+        let msg = plugin
+            .run_command("translate-document", &host.invocation(), None)
+            .unwrap()
+            .unwrap_or_default();
+        assert!(msg.contains("paused") || msg.contains("暂停"), "got: {msg}");
+        assert_eq!(
+            host.fetches(),
+            0,
+            "should not issue network calls when budget is already low"
+        );
+        assert!(
+            host.notifications()
+                .iter()
+                .any(|n| n.level == NotificationLevel::Warning),
+            "expected warning notification when paused for call budget"
+        );
+    }
+
+    #[test]
+    fn rendered_doc_detached_task_yields_on_low_budget_and_handles_cancellation() {
+        let host = setup_host();
+        host.set_project_root(Some("/proj"));
+        host.on_fetch(|_| {
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: ms_resp("[[TT_0]]翻译后的文档。[[TT_1]]"),
+            })
+        });
+
+        let arg = json!({
+            "path": "/proj/src/A.java",
+            "style": "block",
+            "start": 0,
+            "end": 2,
+            "text": "/** Original doc. */",
+            "html": "<p>Original doc.</p>",
+        })
+        .to_string();
+
+        // Start with low budget so translate-rendered-doc opens a detached task and yields to a timer.
+        host.set_call_budget(None, 200);
+        let mut plugin = TranslationPlugin::default();
+        plugin
+            .run_command("translate-rendered-doc", &host.invocation(), Some(&arg))
+            .unwrap();
+
+        let tasks = host.tasks();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].detached_id.as_deref(), Some(RENDERED_DOC_TASK_ID));
+        assert!(!tasks[0].ended, "detached task should stay open across ticks");
+        assert_eq!(
+            host.timers().get(RENDERED_DOC_TIMER_ID),
+            Some(&RENDERED_DOC_STEP_DELAY_MS)
+        );
+        assert_eq!(host.fetches(), 0);
+
+        // Cancel via Event::Other { kind: "task-cancelled" } and verify task & timer are cleaned up.
+        plugin.handle_events(
+            &[Event::Other {
+                kind: "task-cancelled".into(),
+                data: json!(RENDERED_DOC_TASK_ID).to_string(),
+            }],
+            &host.invocation(),
+        );
+        assert!(!host.timers().contains_key(RENDERED_DOC_TIMER_ID));
+        assert!(host.tasks()[0].ended, "detached task handle should drop on cancel");
+
+        // Re-run with low budget, then restore budget and fire the timer tick to finish.
+        host.set_call_budget(None, 200);
+        plugin
+            .run_command("translate-rendered-doc", &host.invocation(), Some(&arg))
+            .unwrap();
+        assert_eq!(
+            host.timers().get(RENDERED_DOC_TIMER_ID),
+            Some(&RENDERED_DOC_STEP_DELAY_MS)
+        );
+
+        host.set_call_budget(None, 5000);
+        plugin.handle_events(
+            &[Event::Timer(RENDERED_DOC_TIMER_ID.into())],
+            &host.invocation(),
+        );
+        let doc = openidea_plugin::rendered_doc::RenderedDoc {
+            path: "/proj/src/A.java".into(),
+            language: "java".into(),
+            style: "block".into(),
+            start: 0,
+            end: 2,
+            text: "/** Original doc. */".into(),
+            html: "<p>Original doc.</p>".into(),
+        };
+        let rendered = plugin
+            .rendered_docs
+            .render(&doc)
+            .expect("rendered doc should complete on timer tick");
+        assert!(rendered.contains("翻译后的文档。"), "{rendered}");
+        assert!(host.tasks().last().unwrap().ended);
+        assert!(!host.timers().contains_key(RENDERED_DOC_TIMER_ID));
     }
 }

@@ -1,3 +1,9 @@
+## 0.5.0（适配 OpenIDEA API 1.26）
+
+- 升级适配 OpenIDEA API 1.26（`engines.openidea = "^1.26"`）。
+- 已渲染文档注释与批量注释翻译升级为分离后台任务与调用预算分片调度，并支持 `task-cancelled` 取消事件，避免大文件批量翻译触发调用预算上限并支持干净中断。
+- 行内注释翻译标注接入斜体 UI 字体装饰（`set_font_decorations`）与主题感知默认配色（`appearance`）。
+
 ## 0.4.3（适配 OpenIDEA API 1.25）
 
 - 修复已渲染文档注释翻译 `protect_html`（`src/rendered_doc.rs`）在遇到以中文等多字节字符开头的文本段时按字节切片导致的 UTF-8 边界崩溃（#6）。

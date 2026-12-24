@@ -366,8 +366,10 @@ impl TranslationConfig {
         let show_hover_translation = host::setting_bool("showHoverTranslation").unwrap_or(true);
         let show_doc_annotations = storage_bool(OVERRIDE_INLINE_DOC)
             .unwrap_or_else(|| host::setting_bool("showDocAnnotations").unwrap_or(true));
-        let inline_annotation_color =
-            setting_string_nonempty("inlineAnnotationColor", "#6A9955");
+        let inline_annotation_color = host::setting_string("inlineAnnotationColor")
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
         let preferred_naming_style = setting_enum(
             "preferredNamingStyle",
             &[

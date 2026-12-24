@@ -1,3 +1,9 @@
+## 0.5.0 (OpenIDEA API 1.26)
+
+- Upgraded to OpenIDEA API 1.26 (`engines.openidea = "^1.26"`).
+- Upgraded rendered-doc and batch comment translation to detached background tasks with call-budget chunking and `task-cancelled` support, avoiding call-budget exhaustion on large files and supporting clean cancellation.
+- Added italic UI typography (`set_font_decorations`) and theme-aware default colors (`appearance`) for inline comment translation annotations.
+
 ## 0.4.3 (OpenIDEA API 1.25)
 
 - Fixed a UTF-8 char-boundary panic in `protect_html` (`src/rendered_doc.rs`) when translating rendered doc comments whose text segments start with multibyte characters (e.g. CJK text such as `参数:`) (#6).
