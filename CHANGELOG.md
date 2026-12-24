@@ -1,3 +1,8 @@
+## 0.4.3 (OpenIDEA API 1.25)
+
+- Fixed a UTF-8 char-boundary panic in `protect_html` (`src/rendered_doc.rs`) when translating rendered doc comments whose text segments start with multibyte characters (e.g. CJK text such as `参数:`) (#6).
+- Declared optional `net.http:setting:<key>` capabilities for `openaiBaseUrl`, `deeplCustomUrl`, `microsoftCustomEndpoint`, and `openaiTtsBaseUrl`, allowing user-configured custom AI / translation / TTS endpoints over plain HTTP after one-time user approval (#5).
+
 ## 0.4.2 (OpenIDEA API 1.25)
 
 - Rendered doc comment translation now runs as a cancellable background task, so slow network calls no longer hit the 5-second command timeout and appear to do nothing.

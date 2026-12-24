@@ -337,7 +337,10 @@ pub(crate) fn protect_html(html: &str) -> ProtectedHtml {
                 continue;
             }
         }
-        let next = html[i + 1..].find('<').map_or(html.len(), |p| i + 1 + p);
+        let step = html[i..].chars().next().map_or(1, char::len_utf8);
+        let next = html[i + step..]
+            .find('<')
+            .map_or(html.len(), |p| i + step + p);
         out.push_str(&decode_entities(&html[i..next]));
         i = next;
     }
@@ -469,6 +472,18 @@ mod tests {
         let restored = restore_html(&p.query.replace("Run this.", "运行这个。"), &p).unwrap();
         assert!(restored.contains("<pre><code>String s = \"&lt;x&gt;\";\nint n = 1;</code></pre>"));
         assert!(restored.contains("运行这个。"));
+    }
+
+    #[test]
+    fn handles_multibyte_utf8_text_segments_without_panicking() {
+        let html = r#"<dl class="cm-openidea-renderedDocSections"><dt>参数:</dt><dd><code>name</code> – 名称 < 非标签</dd></dl>"#;
+        let p = protect_html(html);
+        assert!(p.query.contains("参数:"));
+        assert!(p.query.contains("名称 < 非标签"));
+        let restored = restore_html(&p.query, &p).unwrap();
+        assert!(restored.contains("<dt>参数:</dt>"));
+        assert!(restored.contains("<code>name</code>"));
+        assert!(restored.contains("名称 &lt; 非标签"));
     }
 
     #[test]

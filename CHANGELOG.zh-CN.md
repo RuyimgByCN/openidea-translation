@@ -1,3 +1,8 @@
+## 0.4.3（适配 OpenIDEA API 1.25）
+
+- 修复已渲染文档注释翻译 `protect_html`（`src/rendered_doc.rs`）在遇到以中文等多字节字符开头的文本段时按字节切片导致的 UTF-8 边界崩溃（#6）。
+- 为 `openaiBaseUrl`、`deeplCustomUrl`、`microsoftCustomEndpoint`、`openaiTtsBaseUrl` 补充声明可选 `net.http:setting:<key>` 能力，支持自定义 AI / 翻译 / TTS 端点使用明文 HTTP（首次连接需经用户确认）（#5）。
+
 ## 0.4.2（适配 OpenIDEA API 1.25）
 
 - 已渲染文档注释翻译改为可取消的后台任务，慢速网络请求不会再撞 5 秒命令超时导致“点了没反应”。
