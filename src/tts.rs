@@ -1,4 +1,6 @@
-use crate::config::{TranslationConfig, TtsEngineId, is_loopback_url};
+use crate::config::{
+    EndpointAuth, OPENAI_DEFAULT_ORIGIN, TranslationConfig, TtsEngineId, resolve_endpoint_secret,
+};
 use crate::engines::{percent_encode_rfc3986, unix_millis_now, unix_secs_now};
 use crate::languages::detect_script_language;
 use base64::Engine as _;
@@ -512,19 +514,9 @@ fn fetch_google_tts(text: &str, lang: &str, rate: f64) -> Result<TtsAudio, Error
 }
 
 fn fetch_openai_tts(text: &str, cfg: &TranslationConfig) -> Result<TtsAudio, Error> {
-    let base = cfg.effective_openai_tts_base_url().trim().trim_end_matches('/');
-    let url = if base.ends_with("/audio/speech") {
-        base.to_owned()
-    } else {
-        format!("{base}/audio/speech")
-    };
+    let url = cfg.openai_tts_url()?;
     let secret_name = cfg.effective_tts_secret_name();
-    let has_secret = host::secret_is_set(secret_name);
-    if !has_secret && !is_loopback_url(&url) {
-        return Err(Error::Invalid(format!(
-            "OpenAI TTS requires secret `{secret_name}` in Settings -> Plugins"
-        )));
-    }
+    let auth = resolve_endpoint_secret(secret_name, &url, Some(OPENAI_DEFAULT_ORIGIN), true)?;
     let mut payload = json!({
         "model": cfg.openai_tts_model,
         "voice": cfg.openai_tts_voice,
@@ -536,7 +528,7 @@ fn fetch_openai_tts(text: &str, cfg: &TranslationConfig) -> Result<TtsAudio, Err
         payload["instructions"] = json!(cfg.openai_tts_instructions);
     }
     let mut req = HttpRequest::post(&url, payload.to_string()).header("Content-Type", "application/json");
-    if has_secret {
+    if let EndpointAuth::AttachSecret { secret_name, .. } = &auth {
         req = req.header("Authorization", &format!("Bearer {{{{secret:{secret_name}}}}}"));
     }
     req.timeout_ms = Some(20_000);
@@ -679,5 +671,65 @@ mod tests {
             }
             _ => panic!("Expected DataUri from Edge TTS"),
         }
+    }
+
+    #[test]
+    fn openai_tts_enforces_origin_binding_https_and_keyless_loopback() {
+        let host = MockHost::install().with_capabilities(&[
+            "storage",
+            "secrets",
+            "net:api.openai.com",
+            "net:tts.other.com",
+            "net:localhost",
+        ]);
+        host.set_setting("ttsEngine", "\"openai\"");
+        host.set_secret("openai-api-key", "sk-openai-main");
+        host.on_fetch(|_| Ok(HttpResponse { status: 200, headers: vec![], body: b"MP3".to_vec() }));
+
+        // Default https://api.openai.com works and binds `openai-api-key`.
+        synthesize("hello", Some("en"), None, &TranslationConfig::load()).unwrap();
+        assert_eq!(host.requests().len(), 1);
+        assert!(
+            host.requests()[0]
+                .headers
+                .contains(&("Authorization".into(), "Bearer sk-openai-main".into()))
+        );
+
+        // Switching openaiTtsBaseUrl without separate TTS key must NOT leak openai-api-key.
+        host.set_setting("openaiTtsBaseUrl", "\"https://tts.other.com/v1\"");
+        assert!(synthesize("hello", Some("en"), None, &TranslationConfig::load()).is_err());
+        assert_eq!(host.requests().len(), 1);
+
+        // Plain HTTP remote TTS is rejected.
+        host.set_setting("openaiTtsBaseUrl", "\"http://tts.other.com/v1\"");
+        assert!(synthesize("hello", Some("en"), None, &TranslationConfig::load()).is_err());
+        assert_eq!(host.requests().len(), 1);
+
+        // Keyless loopback TTS works without attaching any stored API key.
+        host.set_setting("openaiTtsBaseUrl", "\"http://localhost:8880/v1\"");
+        synthesize("hello", Some("en"), None, &TranslationConfig::load()).unwrap();
+        let lb_req = host.requests().into_iter().last().unwrap();
+        assert!(lb_req.url.starts_with("http://localhost:8880/"));
+        assert!(
+            !lb_req
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("Authorization")),
+            "loopback OpenAI TTS must not receive stored API keys"
+        );
+
+        // Dedicated openai-tts-api-key explicitly bound to https://tts.other.com works cleanly.
+        host.set_setting("openaiTtsBaseUrl", "\"https://tts.other.com/v1\"");
+        host.set_secret("openai-tts-api-key", "sk-tts-custom");
+        assert!(synthesize("hello", Some("en"), None, &TranslationConfig::load()).is_err());
+        crate::config::set_bound_secret_origin("openai-tts-api-key", "https://tts.other.com").unwrap();
+        synthesize("hello", Some("en"), None, &TranslationConfig::load()).unwrap();
+        let custom_req = host.requests().into_iter().last().unwrap();
+        assert!(custom_req.url.starts_with("https://tts.other.com/"));
+        assert!(
+            custom_req
+                .headers
+                .contains(&("Authorization".into(), "Bearer sk-tts-custom".into()))
+        );
     }
 }

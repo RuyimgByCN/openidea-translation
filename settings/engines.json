@@ -3,7 +3,7 @@
     "openaiBaseUrl": {
       "type": "string",
       "title": "OpenAI / Compatible base URL",
-      "description": "API base URL ending before /chat/completions and /audio/speech (e.g. https://api.openai.com/v1, https://api.deepseek.com/v1, or http://localhost:11434/v1). Configure the API key in Settings -> Plugins -> Secrets.",
+      "description": "HTTPS API base URL ending before /chat/completions and /audio/speech (e.g. https://api.openai.com/v1 or https://api.deepseek.com/v1), or keyless loopback (http://localhost:11434/v1). Credentials require HTTPS and are bound to an exact origin; run 'Translation: Bind API Key to Current Endpoint' after switching providers.",
       "default": "https://api.openai.com/v1",
       "group": "OpenAI / Compatible LLM"
     },
@@ -73,7 +73,7 @@
     "deeplCustomUrl": {
       "type": "string",
       "title": "DeepL custom endpoint URL",
-      "description": "Full /v2/translate URL used only when DeepL API tier is set to custom.",
+      "description": "Full HTTPS /v2/translate URL used only when DeepL API tier is set to custom. Run 'Translation: Bind API Key to Current Endpoint' after setting or changing a custom origin.",
       "default": "",
       "when": { "key": "deeplTier", "equals": "custom" },
       "group": "DeepL"
@@ -110,7 +110,7 @@
     "microsoftCustomEndpoint": {
       "type": "string",
       "title": "Microsoft custom endpoint",
-      "description": "Optional custom base URL for Azure Translator.",
+      "description": "Optional custom HTTPS base URL for Azure Translator. Run 'Translation: Bind API Key to Current Endpoint' after setting or changing a custom origin.",
       "default": "",
       "group": "Microsoft Translator"
     },

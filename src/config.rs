@@ -13,6 +13,78 @@ pub const OVERRIDE_DOC_BILINGUAL: &str = "override:docBilingualMode";
 pub const OVERRIDE_TTS_ENGINE: &str = "override:ttsEngine";
 pub const OVERRIDE_EDGE_VOICE: &str = "override:edgeVoice";
 pub const STATE_LAST_TARGET_LANG: &str = "state:lastTargetLang";
+pub const BOUND_ORIGIN_PREFIX: &str = "bound_origin:";
+pub const OPENAI_DEFAULT_ORIGIN: &str = "https://api.openai.com";
+pub const DEEPL_FREE_ORIGIN: &str = "https://api-free.deepl.com";
+pub const DEEPL_PRO_ORIGIN: &str = "https://api.deepl.com";
+pub const MICROSOFT_DEFAULT_ORIGIN: &str = "https://api.cognitive.microsofttranslator.com";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedOrigin {
+    pub scheme: String,
+    pub host: String,
+    pub port: Option<u16>,
+    pub origin: String,
+    pub is_https: bool,
+    pub is_loopback: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EndpointAuth {
+    AttachSecret {
+        secret_name: &'static str,
+        origin: String,
+    },
+    KeylessLoopback {
+        origin: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EndpointSecretCheck {
+    ReadyWithSecret {
+        secret_name: &'static str,
+        origin: String,
+        needs_persist_default: bool,
+    },
+    ReadyKeylessLoopback {
+        origin: String,
+    },
+    MissingSecret {
+        secret_name: &'static str,
+        origin: String,
+    },
+    NeedsBinding {
+        secret_name: &'static str,
+        target_origin: String,
+        bound_origin: Option<String>,
+    },
+    RequiresHttps {
+        secret_name: &'static str,
+        origin: String,
+    },
+    InvalidUrl(String),
+}
+
+impl EndpointSecretCheck {
+    pub fn is_ready(&self) -> bool {
+        matches!(
+            self,
+            Self::ReadyWithSecret { .. } | Self::ReadyKeylessLoopback { .. }
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndpointBindingTarget {
+    pub id: &'static str,
+    pub secret_name: &'static str,
+    pub label_en: &'static str,
+    pub label_zh: &'static str,
+    pub url: String,
+    pub default_official_origin: Option<&'static str>,
+    pub allow_keyless_loopback: bool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -651,14 +723,162 @@ impl TranslationConfig {
         }
     }
 
+    pub fn openai_chat_url(&self) -> Result<String, Error> {
+        let base = self.openai_base_url.trim().trim_end_matches('/');
+        if base.is_empty() {
+            return Err(Error::Invalid("OpenAI base URL is empty".into()));
+        }
+        if base.ends_with("/chat/completions") {
+            Ok(base.to_owned())
+        } else {
+            Ok(format!("{base}/chat/completions"))
+        }
+    }
+
+    pub fn openai_tts_url(&self) -> Result<String, Error> {
+        let base = self.effective_openai_tts_base_url().trim().trim_end_matches('/');
+        if base.is_empty() {
+            return Err(Error::Invalid("OpenAI TTS base URL is empty".into()));
+        }
+        if base.ends_with("/audio/speech") {
+            Ok(base.to_owned())
+        } else {
+            Ok(format!("{base}/audio/speech"))
+        }
+    }
+
+    pub fn deepl_endpoint_url(&self) -> Result<(String, Option<&'static str>), Error> {
+        match self.deepl_tier.as_str() {
+            "pro" => Ok((
+                format!("{DEEPL_PRO_ORIGIN}/v2/translate"),
+                Some(DEEPL_PRO_ORIGIN),
+            )),
+            "custom" => {
+                if self.deepl_custom_url.trim().is_empty() {
+                    return Err(Error::Invalid(
+                        "DeepL custom tier selected but `deeplCustomUrl` is empty".into(),
+                    ));
+                }
+                Ok((self.deepl_custom_url.trim().to_owned(), None))
+            }
+            _ => Ok((
+                format!("{DEEPL_FREE_ORIGIN}/v2/translate"),
+                Some(DEEPL_FREE_ORIGIN),
+            )),
+        }
+    }
+
+    pub fn microsoft_azure_base_url(&self) -> (String, Option<&'static str>) {
+        if self.microsoft_custom_endpoint.trim().is_empty() {
+            (
+                MICROSOFT_DEFAULT_ORIGIN.to_owned(),
+                Some(MICROSOFT_DEFAULT_ORIGIN),
+            )
+        } else {
+            (
+                self.microsoft_custom_endpoint
+                    .trim()
+                    .trim_end_matches('/')
+                    .to_owned(),
+                None,
+            )
+        }
+    }
+
+    pub fn inspect_openai_secret(&self) -> EndpointSecretCheck {
+        match self.openai_chat_url() {
+            Ok(url) => inspect_endpoint_secret(
+                "openai-api-key",
+                &url,
+                Some(OPENAI_DEFAULT_ORIGIN),
+                true,
+            ),
+            Err(err) => EndpointSecretCheck::InvalidUrl(err.to_string()),
+        }
+    }
+
+    pub fn inspect_openai_tts_secret(&self) -> EndpointSecretCheck {
+        match self.openai_tts_url() {
+            Ok(url) => inspect_endpoint_secret(
+                self.effective_tts_secret_name(),
+                &url,
+                Some(OPENAI_DEFAULT_ORIGIN),
+                true,
+            ),
+            Err(err) => EndpointSecretCheck::InvalidUrl(err.to_string()),
+        }
+    }
+
+    pub fn inspect_deepl_secret(&self) -> EndpointSecretCheck {
+        match self.deepl_endpoint_url() {
+            Ok((url, default_origin)) => {
+                inspect_endpoint_secret("deepl-api-key", &url, default_origin, false)
+            }
+            Err(err) => EndpointSecretCheck::InvalidUrl(err.to_string()),
+        }
+    }
+
+    pub fn inspect_microsoft_azure_secret(&self) -> EndpointSecretCheck {
+        let (base, default_origin) = self.microsoft_azure_base_url();
+        inspect_endpoint_secret("microsoft-api-key", &base, default_origin, false)
+    }
+
+    pub fn binding_targets(&self) -> Vec<EndpointBindingTarget> {
+        let mut out = Vec::with_capacity(4);
+        out.push(EndpointBindingTarget {
+            id: "openai",
+            secret_name: "openai-api-key",
+            label_en: "OpenAI / Compatible LLM",
+            label_zh: "OpenAI / 兼容大模型",
+            url: self
+                .openai_chat_url()
+                .unwrap_or_else(|_| self.openai_base_url.clone()),
+            default_official_origin: Some(OPENAI_DEFAULT_ORIGIN),
+            allow_keyless_loopback: true,
+        });
+        out.push(EndpointBindingTarget {
+            id: "openai-tts",
+            secret_name: self.effective_tts_secret_name(),
+            label_en: "OpenAI TTS",
+            label_zh: "OpenAI 语音朗读",
+            url: self
+                .openai_tts_url()
+                .unwrap_or_else(|_| self.effective_openai_tts_base_url().to_owned()),
+            default_official_origin: Some(OPENAI_DEFAULT_ORIGIN),
+            allow_keyless_loopback: true,
+        });
+        let (deepl_url, deepl_default) = self
+            .deepl_endpoint_url()
+            .unwrap_or_else(|_| (self.deepl_custom_url.clone(), None));
+        out.push(EndpointBindingTarget {
+            id: "deepl",
+            secret_name: "deepl-api-key",
+            label_en: "DeepL",
+            label_zh: "DeepL 翻译",
+            url: deepl_url,
+            default_official_origin: deepl_default,
+            allow_keyless_loopback: false,
+        });
+        let (ms_url, ms_default) = self.microsoft_azure_base_url();
+        out.push(EndpointBindingTarget {
+            id: "microsoft",
+            secret_name: "microsoft-api-key",
+            label_en: "Microsoft Azure Translator",
+            label_zh: "微软 Azure 翻译",
+            url: ms_url,
+            default_official_origin: ms_default,
+            allow_keyless_loopback: false,
+        });
+        out
+    }
+
     pub fn snapshot(&self) -> ConfigSnapshot {
         let zh = self.is_zh();
-        let openai_local = is_loopback_url(&self.openai_base_url);
-        let openai_tts_local = is_loopback_url(self.effective_openai_tts_base_url());
-        let openai_key = host::secret_is_set("openai-api-key");
+        let openai_check = self.inspect_openai_secret();
+        let openai_tts_check = self.inspect_openai_tts_secret();
+        let deepl_check = self.inspect_deepl_secret();
+        let ms_azure_check = self.inspect_microsoft_azure_secret();
         let openai_tts_key = host::secret_is_set("openai-tts-api-key");
-        let deepl_key = host::secret_is_set("deepl-api-key");
-        let ms_key = host::secret_is_set("microsoft-api-key");
         let google_key = host::secret_is_set("google-api-key");
         let azure_speech_key = host::secret_is_set("azure-speech-api-key");
 
@@ -679,38 +899,105 @@ impl TranslationConfig {
             EngineStatusEntry {
                 id: "microsoft",
                 name: EngineId::Microsoft.display_name(zh).to_owned(),
-                configured: self.microsoft_mode == "edge-free" || ms_key,
+                configured: self.microsoft_mode == "edge-free" || ms_azure_check.is_ready(),
                 mode: self.microsoft_mode.clone(),
                 note: if self.microsoft_mode == "edge-free" {
                     if zh { "Edge 免密钥模式" } else { "Edge free mode (no key)" }.to_owned()
-                } else if ms_key {
-                    format!("Azure ({})", self.microsoft_region)
                 } else {
-                    if zh { "缺少 microsoft-api-key 密钥" } else { "Needs microsoft-api-key secret" }.to_owned()
+                    match &ms_azure_check {
+                        EndpointSecretCheck::ReadyWithSecret { .. } => {
+                            format!("Azure ({})", self.microsoft_region)
+                        }
+                        EndpointSecretCheck::NeedsBinding { target_origin, .. } => {
+                            if zh {
+                                format!("需绑定密钥 · {}", host_display(target_origin))
+                            } else {
+                                format!("Bind key · {}", host_display(target_origin))
+                            }
+                        }
+                        EndpointSecretCheck::RequiresHttps { origin, .. } => {
+                            if zh {
+                                format!("需要 HTTPS · {}", host_display(origin))
+                            } else {
+                                format!("HTTPS required · {}", host_display(origin))
+                            }
+                        }
+                        EndpointSecretCheck::InvalidUrl(_) => {
+                            if zh { "自定义地址无效" } else { "Invalid custom endpoint URL" }.to_owned()
+                        }
+                        _ => {
+                            if zh { "缺少 microsoft-api-key 密钥" } else { "Needs microsoft-api-key secret" }.to_owned()
+                        }
+                    }
                 },
             },
             EngineStatusEntry {
                 id: "openai",
                 name: EngineId::Openai.display_name(zh).to_owned(),
-                configured: openai_key || openai_local,
+                configured: openai_check.is_ready(),
                 mode: self.openai_model.clone(),
-                note: if openai_key {
-                    format!("{} · {}", self.openai_model, host_display(&self.openai_base_url))
-                } else if openai_local {
-                    format!("{} · local", self.openai_model)
-                } else {
-                    if zh { "缺少 openai-api-key 密钥" } else { "Needs openai-api-key secret" }.to_owned()
+                note: match &openai_check {
+                    EndpointSecretCheck::ReadyWithSecret { origin, .. } => {
+                        format!("{} · {}", self.openai_model, host_display(origin))
+                    }
+                    EndpointSecretCheck::ReadyKeylessLoopback { .. } => {
+                        if zh {
+                            format!("{} · 本机免密钥", self.openai_model)
+                        } else {
+                            format!("{} · local (keyless)", self.openai_model)
+                        }
+                    }
+                    EndpointSecretCheck::NeedsBinding { target_origin, .. } => {
+                        if zh {
+                            format!("需绑定密钥 · {}", host_display(target_origin))
+                        } else {
+                            format!("Bind key · {}", host_display(target_origin))
+                        }
+                    }
+                    EndpointSecretCheck::RequiresHttps { origin, .. } => {
+                        if zh {
+                            format!("需要 HTTPS · {}", host_display(origin))
+                        } else {
+                            format!("HTTPS required · {}", host_display(origin))
+                        }
+                    }
+                    EndpointSecretCheck::InvalidUrl(_) => {
+                        if zh { "OpenAI 地址无效" } else { "Invalid OpenAI base URL" }.to_owned()
+                    }
+                    EndpointSecretCheck::MissingSecret { .. } => {
+                        if zh { "缺少 openai-api-key 密钥" } else { "Needs openai-api-key secret" }.to_owned()
+                    }
                 },
             },
             EngineStatusEntry {
                 id: "deepl",
                 name: EngineId::Deepl.display_name(zh).to_owned(),
-                configured: deepl_key,
+                configured: deepl_check.is_ready(),
                 mode: self.deepl_tier.clone(),
-                note: if deepl_key {
-                    format!("{} · {}", self.deepl_tier, if zh { "密钥已就绪" } else { "Key ready" })
-                } else {
-                    if zh { "缺少 deepl-api-key 密钥" } else { "Needs deepl-api-key secret" }.to_owned()
+                note: match &deepl_check {
+                    EndpointSecretCheck::ReadyWithSecret { .. } => {
+                        format!("{} · {}", self.deepl_tier, if zh { "密钥已就绪" } else { "Key ready" })
+                    }
+                    EndpointSecretCheck::NeedsBinding { target_origin, .. } => {
+                        if zh {
+                            format!("需绑定密钥 · {}", host_display(target_origin))
+                        } else {
+                            format!("Bind key · {}", host_display(target_origin))
+                        }
+                    }
+                    EndpointSecretCheck::RequiresHttps { origin, .. } => {
+                        if zh {
+                            format!("需要 HTTPS · {}", host_display(origin))
+                        } else {
+                            format!("HTTPS required · {}", host_display(origin))
+                        }
+                    }
+                    EndpointSecretCheck::InvalidUrl(_) => {
+                        if zh { "自定义地址无效" } else { "Invalid custom URL" }.to_owned()
+                    }
+                    _ => {
+                        if zh { "缺少 deepl-api-key 密钥" } else { "Needs deepl-api-key secret" }.to_owned()
+                    }
                 },
             },
             EngineStatusEntry {
@@ -793,7 +1080,7 @@ impl TranslationConfig {
             tts_speed: self.tts_speed,
             tts_auto_play: self.tts_auto_play,
             tts_secrets_status: TtsSecretStatus {
-                openai_tts_ready: openai_tts_key || openai_key || openai_tts_local,
+                openai_tts_ready: openai_tts_check.is_ready(),
                 azure_speech_ready: azure_speech_key,
                 has_separate_openai_tts_key: openai_tts_key,
             },
@@ -891,19 +1178,285 @@ pub fn clear_overrides_for_changed_keys(data: &str) {
     }
 }
 
-pub fn is_loopback_url(url: &str) -> bool {
-    let lower = url.trim().to_ascii_lowercase();
-    let rest = lower
-        .strip_prefix("http://")
-        .or_else(|| lower.strip_prefix("https://"))
-        .unwrap_or("");
-    let host_port = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = if let Some(bracketed) = host_port.strip_prefix('[') {
-        bracketed.split(']').next().unwrap_or("")
-    } else {
-        host_port.split(':').next().unwrap_or("")
+fn parse_port(raw: &str) -> Result<u16, Error> {
+    if raw.is_empty() || raw.starts_with('0') || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Error::Invalid(format!(
+            "Endpoint URL has invalid port `{raw}`"
+        )));
+    }
+    let port: u16 = raw
+        .parse()
+        .map_err(|_| Error::Invalid(format!("Endpoint URL port out of range: `{raw}`")))?;
+    if port == 0 {
+        return Err(Error::Invalid("Endpoint URL port cannot be 0".into()));
+    }
+    Ok(port)
+}
+
+/// Strictly parses and canonicalizes an HTTP(S) URL into its exact origin (`scheme://host[:port]`).
+/// Rejects userinfo (`@`), backslashes (`\`), invalid hosts/ports, and unsupported schemes.
+pub fn parse_exact_origin(raw: &str) -> Result<ParsedOrigin, Error> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(Error::Invalid("Endpoint URL is empty".into()));
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(Error::Invalid(
+            "Endpoint URL contains invalid whitespace or control characters".into(),
+        ));
+    }
+    let Some((scheme_raw, rest)) = trimmed.split_once("://") else {
+        return Err(Error::Invalid(
+            "Endpoint URL must start with https:// or http://".into(),
+        ));
     };
-    matches!(host, "localhost" | "127.0.0.1" | "::1")
+    let scheme = scheme_raw.to_ascii_lowercase();
+    let is_https = match scheme.as_str() {
+        "https" => true,
+        "http" => false,
+        _ => {
+            return Err(Error::Invalid(format!(
+                "Unsupported endpoint URL scheme `{scheme}` (expected https or http)"
+            )));
+        }
+    };
+
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() {
+        return Err(Error::Invalid("Endpoint URL is missing a host".into()));
+    }
+    if authority.contains('@') {
+        return Err(Error::Invalid(
+            "Endpoint URL must not contain embedded credentials or `@` in authority".into(),
+        ));
+    }
+    if authority.contains('\\') {
+        return Err(Error::Invalid(
+            "Endpoint URL must not contain backslashes in authority".into(),
+        ));
+    }
+
+    let (canonical_host, port, is_loopback) =
+        if let Some(after_open) = authority.strip_prefix('[') {
+            let Some((ip_raw, after_close)) = after_open.split_once(']') else {
+                return Err(Error::Invalid(
+                    "Endpoint URL has an unclosed IPv6 bracket".into(),
+                ));
+            };
+            let ip: std::net::Ipv6Addr = ip_raw.parse().map_err(|_| {
+                Error::Invalid(format!("Endpoint URL has invalid IPv6 host `[{ip_raw}]`"))
+            })?;
+            let port = if after_close.is_empty() {
+                None
+            } else if let Some(port_raw) = after_close.strip_prefix(':') {
+                Some(parse_port(port_raw)?)
+            } else {
+                return Err(Error::Invalid(
+                    "Endpoint URL has unexpected characters after IPv6 host".into(),
+                ));
+            };
+            (format!("[{ip}]"), port, ip.is_loopback())
+        } else {
+            if authority.contains('[') || authority.contains(']') {
+                return Err(Error::Invalid(
+                    "Endpoint URL has misplaced brackets in host".into(),
+                ));
+            }
+            let (host_raw, port) = if let Some((h, p)) = authority.split_once(':') {
+                (h, Some(parse_port(p)?))
+            } else {
+                (authority, None)
+            };
+            let host = host_raw.to_ascii_lowercase();
+            if host.is_empty()
+                || host.starts_with('.')
+                || host.ends_with('.')
+                || host.contains("..")
+                || !host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+            {
+                return Err(Error::Invalid(format!(
+                    "Endpoint URL has invalid host `{host_raw}`"
+                )));
+            }
+            let is_lb = host == "localhost"
+                || host
+                    .parse::<std::net::Ipv4Addr>()
+                    .ok()
+                    .is_some_and(|v4| v4.is_loopback());
+            (host, port, is_lb)
+        };
+
+    let default_port = if is_https { 443 } else { 80 };
+    let effective_port = port.filter(|&p| p != default_port);
+    let origin = match effective_port {
+        Some(p) => format!("{scheme}://{canonical_host}:{p}"),
+        None => format!("{scheme}://{canonical_host}"),
+    };
+
+    Ok(ParsedOrigin {
+        scheme,
+        host: canonical_host,
+        port: effective_port,
+        origin,
+        is_https,
+        is_loopback,
+    })
+}
+
+fn bound_origin_storage_key(secret_name: &str) -> String {
+    format!("{BOUND_ORIGIN_PREFIX}{secret_name}")
+}
+
+pub fn bound_secret_origin(secret_name: &str) -> Option<String> {
+    let raw = storage_string(&bound_origin_storage_key(secret_name))?;
+    let parsed = parse_exact_origin(&raw).ok()?;
+    if parsed.is_https {
+        Some(parsed.origin)
+    } else {
+        None
+    }
+}
+
+pub fn set_bound_secret_origin(secret_name: &str, origin: &str) -> Result<String, Error> {
+    let parsed = parse_exact_origin(origin)?;
+    if !parsed.is_https {
+        return Err(Error::Invalid(format!(
+            "Cannot bind secret `{secret_name}` to non-HTTPS origin `{}` (HTTPS is required for credentials)",
+            parsed.origin
+        )));
+    }
+    storage::set(&bound_origin_storage_key(secret_name), &parsed.origin)?;
+    Ok(parsed.origin)
+}
+
+pub fn inspect_endpoint_secret(
+    secret_name: &'static str,
+    url: &str,
+    default_official_origin: Option<&'static str>,
+    allow_keyless_loopback: bool,
+) -> EndpointSecretCheck {
+    let parsed = match parse_exact_origin(url) {
+        Ok(p) => p,
+        Err(err) => return EndpointSecretCheck::InvalidUrl(err.to_string()),
+    };
+
+    if !parsed.is_https {
+        if allow_keyless_loopback && parsed.is_loopback {
+            return EndpointSecretCheck::ReadyKeylessLoopback {
+                origin: parsed.origin,
+            };
+        }
+        return EndpointSecretCheck::RequiresHttps {
+            secret_name,
+            origin: parsed.origin,
+        };
+    }
+
+    let has_secret = host::secret_is_set(secret_name);
+    if !has_secret {
+        if allow_keyless_loopback && parsed.is_loopback {
+            return EndpointSecretCheck::ReadyKeylessLoopback {
+                origin: parsed.origin,
+            };
+        }
+        return EndpointSecretCheck::MissingSecret {
+            secret_name,
+            origin: parsed.origin,
+        };
+    }
+
+    let bound = bound_secret_origin(secret_name);
+    match bound {
+        Some(ref bound_origin) if bound_origin == &parsed.origin => {
+            EndpointSecretCheck::ReadyWithSecret {
+                secret_name,
+                origin: parsed.origin,
+                needs_persist_default: false,
+            }
+        }
+        None if default_official_origin == Some(parsed.origin.as_str()) => {
+            EndpointSecretCheck::ReadyWithSecret {
+                secret_name,
+                origin: parsed.origin,
+                needs_persist_default: true,
+            }
+        }
+        _ if allow_keyless_loopback && parsed.is_loopback => {
+            EndpointSecretCheck::ReadyKeylessLoopback {
+                origin: parsed.origin,
+            }
+        }
+        other => EndpointSecretCheck::NeedsBinding {
+            secret_name,
+            target_origin: parsed.origin,
+            bound_origin: other,
+        },
+    }
+}
+
+pub fn resolve_endpoint_secret(
+    secret_name: &'static str,
+    url: &str,
+    default_official_origin: Option<&'static str>,
+    allow_keyless_loopback: bool,
+) -> Result<EndpointAuth, Error> {
+    match inspect_endpoint_secret(
+        secret_name,
+        url,
+        default_official_origin,
+        allow_keyless_loopback,
+    ) {
+        EndpointSecretCheck::ReadyWithSecret {
+            secret_name,
+            origin,
+            needs_persist_default,
+        } => {
+            if needs_persist_default {
+                set_bound_secret_origin(secret_name, &origin)?;
+            }
+            Ok(EndpointAuth::AttachSecret {
+                secret_name,
+                origin,
+            })
+        }
+        EndpointSecretCheck::ReadyKeylessLoopback { origin } => {
+            Ok(EndpointAuth::KeylessLoopback { origin })
+        }
+        EndpointSecretCheck::MissingSecret {
+            secret_name,
+            origin,
+        } => Err(Error::Invalid(format!(
+            "Endpoint `{origin}` requires secret `{secret_name}` in Settings -> Plugins -> Secrets"
+        ))),
+        EndpointSecretCheck::RequiresHttps {
+            secret_name,
+            origin,
+        } => Err(Error::Invalid(format!(
+            "Endpoint `{origin}` must use HTTPS when carrying credentials (`{secret_name}`). Plain HTTP is only allowed for keyless loopback endpoints."
+        ))),
+        EndpointSecretCheck::NeedsBinding {
+            secret_name,
+            target_origin,
+            bound_origin,
+        } => {
+            if let Some(prev) = bound_origin {
+                Err(Error::Invalid(format!(
+                    "Secret `{secret_name}` is bound to `{prev}` and will not be sent to `{target_origin}`. Run `Translation: Bind API Key to Current Endpoint` after confirming `{secret_name}` belongs to `{target_origin}`."
+                )))
+            } else {
+                Err(Error::Invalid(format!(
+                    "Secret `{secret_name}` is not bound to custom endpoint `{target_origin}`. Run `Translation: Bind API Key to Current Endpoint` to confirm `{secret_name}` belongs to `{target_origin}`."
+                )))
+            }
+        }
+        EndpointSecretCheck::InvalidUrl(msg) => Err(Error::Invalid(msg)),
+    }
+}
+
+pub fn is_loopback_url(url: &str) -> bool {
+    parse_exact_origin(url).is_ok_and(|p| p.is_loopback)
 }
 
 fn host_display(url: &str) -> &str {
@@ -967,5 +1520,48 @@ mod tests {
         assert_eq!(cfg.target_language, "ja");
         assert_eq!(cfg.tts_engine, TtsEngineId::Edge);
         assert!(cfg.doc_bilingual_mode);
+    }
+
+    #[test]
+    fn parse_exact_origin_normalizes_and_rejects_ambiguous_authorities() {
+        let openai = parse_exact_origin("https://API.OPENAI.COM:443/v1/chat/completions").unwrap();
+        assert_eq!(openai.origin, "https://api.openai.com");
+        assert!(openai.is_https);
+        assert!(!openai.is_loopback);
+
+        let alt_port = parse_exact_origin("https://api.openai.com:8443/v1").unwrap();
+        assert_eq!(alt_port.origin, "https://api.openai.com:8443");
+        assert_ne!(alt_port.origin, openai.origin);
+
+        let suffix = parse_exact_origin("https://api.openai.com.evil.com/v1").unwrap();
+        assert_ne!(suffix.origin, openai.origin);
+
+        let local_v4 = parse_exact_origin("http://127.0.0.1:11434/v1").unwrap();
+        assert_eq!(local_v4.origin, "http://127.0.0.1:11434");
+        assert!(!local_v4.is_https);
+        assert!(local_v4.is_loopback);
+
+        let local_v6 = parse_exact_origin("http://[0:0:0:0:0:0:0:1]:80/v1").unwrap();
+        assert_eq!(local_v6.origin, "http://[::1]");
+        assert!(local_v6.is_loopback);
+
+        let spoof_lb = parse_exact_origin("http://localhost.evil.com/v1").unwrap();
+        assert!(!spoof_lb.is_loopback);
+        assert!(!is_loopback_url("http://127.0.0.1.evil.com/v1"));
+
+        for bad in [
+            "",
+            "ftp://api.openai.com/v1",
+            "https://api.openai.com@evil.com/v1",
+            "https://api.openai.com\\@evil.com/v1",
+            "https://api.openai.com:0/v1",
+            "https://api.openai.com:0443/v1",
+            "https://api.openai.com:99999/v1",
+            "https://api.openai.com./v1",
+            "https://api..openai.com/v1",
+            "https://api.openai.com /v1",
+        ] {
+            assert!(parse_exact_origin(bad).is_err(), "expected error for `{bad}`");
+        }
     }
 }

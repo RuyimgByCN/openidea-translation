@@ -1,3 +1,11 @@
+## 0.5.2（适配 OpenIDEA API 1.26）
+
+- **API 密钥来源绑定与 HTTPS 强制安全加固**：
+  - 将已保存的端点密钥（`openai-api-key`、`openai-tts-api-key`、`deepl-api-key`、`microsoft-api-key`）绑定到精确规范化 HTTPS 来源（`scheme://host[:port]`）。切换 `openaiBaseUrl`、`openaiTtsBaseUrl`、`deeplCustomUrl` 或 `microsoftCustomEndpoint` 到其他服务商或自定义地址时，常规请求、SSE 流式请求与 OpenAI TTS 回退请求均拒绝发送旧来源或未绑定来源的密钥。
+  - 新增显式确认命令 **「翻译：将 API 密钥绑定到当前端点」**（`bind-endpoint-key`，可从 *Tools* 菜单、设置页操作按钮、状态栏菜单及提示通知触发），必须经用户弹窗确认（`host::confirm`）后才绑定或重新绑定到目标 HTTPS 来源。
+  - 保留本机回环 OpenAI / OpenAI TTS 端点（`http://localhost`、`http://127.0.0.1`、`http://[::1]` 以及未绑定的 HTTPS 回环地址）免密钥可用，且绝不附带已保存的 API 密钥请求头。
+  - 对所有携带凭据的请求强制要求 HTTPS，并从 `plugin.toml` 移除 `net.http:setting:*` 明文 HTTP 能力声明。
+
 ## 0.5.1（适配 OpenIDEA API 1.26）
 
 - 在 **设置 › 翻译 › 常规设置 › 浮动译文弹窗** 新增弹窗尺寸与位置配置项（#7）：

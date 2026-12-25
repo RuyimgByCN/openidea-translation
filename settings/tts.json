@@ -59,7 +59,7 @@
     "openaiTtsBaseUrl": {
       "type": "string",
       "title": "OpenAI TTS base URL (optional)",
-      "description": "Optional base URL before /audio/speech. Leave empty to reuse openaiBaseUrl; configure optional openai-tts-api-key secret if using a different provider.",
+      "description": "Optional HTTPS base URL before /audio/speech (or keyless loopback http://localhost:.../v1). Leave empty to reuse openaiBaseUrl; configure optional openai-tts-api-key and run 'Translation: Bind API Key to Current Endpoint' when using a different origin.",
       "default": "",
       "when": { "key": "ttsEngine", "equals": "openai" },
       "group": "OpenAI TTS"

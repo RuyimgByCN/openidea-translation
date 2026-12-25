@@ -7,7 +7,9 @@ pub mod storage;
 pub mod text_proc;
 pub mod tts;
 
-use crate::config::{ConfigSnapshot, EngineId, TranslationConfig, TtsEngineId};
+use crate::config::{
+    ConfigSnapshot, EndpointSecretCheck, EngineId, TranslationConfig, TtsEngineId,
+};
 use crate::engines::{TranslationResult, translate_with_engine_mode, unix_millis_now};
 use crate::languages::{
     LANGUAGES, detect_script_language, display_name, resolve_lang_pair_with_strategy,
@@ -140,6 +142,7 @@ pub struct TranslationPlugin {
     hover_docs: hover_docs::HoverTranslations,
     cache_loaded: bool,
     pending_request: Option<PendingAction>,
+    pending_binding_target: Option<String>,
     pending_tts: HashMap<u64, PendingEdgeTts>,
     annotated_files: HashSet<String>,
     content_tab_sources: HashMap<String, ContentTabSource>,
@@ -615,6 +618,293 @@ impl TranslationPlugin {
                 ),
             ],
         );
+    }
+
+    fn notify_binding_required(
+        &mut self,
+        secret_name: &str,
+        target_origin: &str,
+        bound_origin: Option<&str>,
+        cfg: &TranslationConfig,
+    ) {
+        self.pending_binding_target = Some(secret_name.to_owned());
+        let zh = cfg.is_zh();
+        let title = if zh {
+            "API 密钥尚未绑定到当前端点"
+        } else {
+            "API Key Binding Required"
+        };
+        let body = match (zh, bound_origin) {
+            (true, Some(prev)) => format!(
+                "密钥 `{secret_name}` 当前绑定到 `{prev}`，不会发送到 `{target_origin}`。确认该密钥属于新端点后，请点击下方按钮绑定。"
+            ),
+            (true, None) => format!(
+                "密钥 `{secret_name}` 尚未绑定到自定义端点 `{target_origin}`。确认该密钥属于此端点后，请点击下方按钮绑定。"
+            ),
+            (false, Some(prev)) => format!(
+                "Secret `{secret_name}` is bound to `{prev}` and will not be sent to `{target_origin}`. Confirm it belongs to this endpoint before binding."
+            ),
+            (false, None) => format!(
+                "Secret `{secret_name}` is not bound to custom endpoint `{target_origin}`. Confirm it belongs to this endpoint before binding."
+            ),
+        };
+        let label = if zh { "绑定密钥..." } else { "Bind API Key..." };
+        let _ = host::notify_with_actions(
+            NotificationLevel::Warning,
+            title,
+            &body,
+            &[NotificationAction::new(label, "bind-endpoint-key")],
+        );
+    }
+
+    fn maybe_notify_binding_for_engine(&mut self, engine: EngineId, cfg: &TranslationConfig) {
+        let check = match engine {
+            EngineId::Openai => Some(cfg.inspect_openai_secret()),
+            EngineId::Deepl => Some(cfg.inspect_deepl_secret()),
+            EngineId::Microsoft if cfg.microsoft_mode == "azure" => {
+                Some(cfg.inspect_microsoft_azure_secret())
+            }
+            _ => None,
+        };
+        if let Some(EndpointSecretCheck::NeedsBinding {
+            secret_name,
+            target_origin,
+            bound_origin,
+        }) = check
+        {
+            self.notify_binding_required(
+                secret_name,
+                &target_origin,
+                bound_origin.as_deref(),
+                cfg,
+            );
+        }
+    }
+
+    fn maybe_notify_binding_for_tts(&mut self, cfg: &TranslationConfig) {
+        if cfg.tts_engine == TtsEngineId::Openai
+            && let EndpointSecretCheck::NeedsBinding {
+                secret_name,
+                target_origin,
+                bound_origin,
+            } = cfg.inspect_openai_tts_secret()
+        {
+            self.notify_binding_required(
+                secret_name,
+                &target_origin,
+                bound_origin.as_deref(),
+                cfg,
+            );
+        }
+    }
+
+    fn handle_bind_endpoint_key(
+        &mut self,
+        ctx: &Invocation,
+        cfg: &TranslationConfig,
+        arg: Option<&str>,
+    ) -> Result<Option<String>, Error> {
+        let zh = cfg.is_zh();
+        let targets = cfg.binding_targets();
+        let explicit_arg = arg.map(str::trim).filter(|s| !s.is_empty());
+
+        let chosen = if let Some(raw) = explicit_arg {
+            let lower = raw.to_ascii_lowercase();
+            if lower == "openai-tts-api-key" {
+                let mut t = targets
+                    .into_iter()
+                    .find(|t| t.id == "openai-tts")
+                    .ok_or_else(|| Error::Invalid("OpenAI TTS target unavailable".into()))?;
+                t.secret_name = "openai-tts-api-key";
+                t
+            } else {
+                targets
+                    .into_iter()
+                    .find(|t| t.id == lower || t.secret_name == lower)
+                    .ok_or_else(|| {
+                        Error::Invalid(format!(
+                            "Unknown endpoint key target `{raw}` (expected openai, openai-tts, deepl, or microsoft)"
+                        ))
+                    })?
+            }
+        } else if let Some(pending_secret) = self.pending_binding_target.clone() {
+            targets
+                .iter()
+                .find(|t| {
+                    t.secret_name == pending_secret
+                        && matches!(
+                            config::inspect_endpoint_secret(
+                                t.secret_name,
+                                &t.url,
+                                t.default_official_origin,
+                                t.allow_keyless_loopback,
+                            ),
+                            EndpointSecretCheck::NeedsBinding { .. }
+                        )
+                })
+                .or_else(|| targets.iter().find(|t| t.secret_name == pending_secret))
+                .cloned()
+                .ok_or_else(|| Error::Invalid("No endpoint key target available".into()))?
+        } else {
+            let needing: Vec<_> = targets
+                .iter()
+                .filter(|t| {
+                    matches!(
+                        config::inspect_endpoint_secret(
+                            t.secret_name,
+                            &t.url,
+                            t.default_official_origin,
+                            t.allow_keyless_loopback,
+                        ),
+                        EndpointSecretCheck::NeedsBinding { .. }
+                    )
+                })
+                .cloned()
+                .collect();
+            let active_id = match cfg.engine {
+                EngineId::Openai => Some("openai"),
+                EngineId::Deepl => Some("deepl"),
+                EngineId::Microsoft if cfg.microsoft_mode == "azure" => Some("microsoft"),
+                _ if cfg.tts_engine == TtsEngineId::Openai => Some("openai-tts"),
+                _ => None,
+            };
+            if needing.len() == 1 {
+                needing.into_iter().next().unwrap()
+            } else if needing.len() > 1 {
+                if let Some(id) = active_id
+                    && let Some(t) = needing.iter().find(|t| t.id == id)
+                {
+                    t.clone()
+                } else {
+                    let items: Vec<PickItem> = needing
+                        .iter()
+                        .map(|t| {
+                            PickItem::new(t.id, if zh { t.label_zh } else { t.label_en })
+                                .description(&format!("{} -> {}", t.secret_name, t.url))
+                        })
+                        .collect();
+                    let title = if zh {
+                        "选择要绑定密钥的端点"
+                    } else {
+                        "Select Endpoint to Bind API Key"
+                    };
+                    let Some(picked) = self.pick_near_caret(title, Some(ctx), &items)? else {
+                        return Ok(None);
+                    };
+                    needing
+                        .into_iter()
+                        .find(|t| t.id == picked)
+                        .ok_or_else(|| Error::Invalid("Invalid endpoint selection".into()))?
+                }
+            } else if let Some(id) = active_id {
+                targets
+                    .into_iter()
+                    .find(|t| t.id == id)
+                    .ok_or_else(|| Error::Invalid("No endpoint key target available".into()))?
+            } else {
+                targets
+                    .into_iter()
+                    .find(|t| t.id == "openai")
+                    .ok_or_else(|| Error::Invalid("No endpoint key target available".into()))?
+            }
+        };
+
+        let parsed = config::parse_exact_origin(&chosen.url)?;
+        if !parsed.is_https {
+            if chosen.allow_keyless_loopback && parsed.is_loopback {
+                return Err(Error::Invalid(if zh {
+                    format!(
+                        "本机回环明文地址 `{}` 默认免密钥运行，不会携带 API 密钥；如需发送密钥请改用 HTTPS。",
+                        parsed.origin
+                    )
+                } else {
+                    format!(
+                        "Loopback plain-HTTP endpoint `{}` runs keyless and will not carry API keys. Use HTTPS if credentials are required.",
+                        parsed.origin
+                    )
+                }));
+            }
+            return Err(Error::Invalid(if zh {
+                format!(
+                    "端点 `{}` 必须使用 HTTPS 才能绑定并发送凭据 `{}`。",
+                    parsed.origin, chosen.secret_name
+                )
+            } else {
+                format!(
+                    "Endpoint `{}` must use HTTPS before binding credential `{}`.",
+                    parsed.origin, chosen.secret_name
+                )
+            }));
+        }
+
+        if !host::secret_is_set(chosen.secret_name) {
+            return Err(Error::Invalid(if zh {
+                format!(
+                    "尚未在 设置 -> 插件 -> Secrets 中配置密钥 `{}`。",
+                    chosen.secret_name
+                )
+            } else {
+                format!(
+                    "Secret `{}` is not configured yet in Settings -> Plugins -> Secrets.",
+                    chosen.secret_name
+                )
+            }));
+        }
+
+        let prev = config::bound_secret_origin(chosen.secret_name);
+        if prev.as_deref() == Some(parsed.origin.as_str()) {
+            self.pending_binding_target = None;
+            return Ok(Some(if zh {
+                format!("密钥 `{}` 已绑定到 `{}`。", chosen.secret_name, parsed.origin)
+            } else {
+                format!(
+                    "Secret `{}` is already bound to `{}`.",
+                    chosen.secret_name, parsed.origin
+                )
+            }));
+        }
+
+        let title = if zh {
+            "确认将 API 密钥绑定到端点？"
+        } else {
+            "Bind API Key to Endpoint?"
+        };
+        let body = match (zh, prev.as_deref()) {
+            (true, Some(old)) => format!(
+                "密钥：{}\n原绑定来源：{old}\n新绑定来源：{}\n\n仅当您确认钥匙串中的 `{}` 确实属于 `{}` 时再确认，否则会把旧服务商的密钥泄露给新端点。",
+                chosen.secret_name, parsed.origin, chosen.secret_name, parsed.origin
+            ),
+            (true, None) => format!(
+                "密钥：{}\n原绑定来源：无（未绑定）\n新绑定来源：{}\n\n仅当您确认钥匙串中的 `{}` 确实属于 `{}` 时再确认。",
+                chosen.secret_name, parsed.origin, chosen.secret_name, parsed.origin
+            ),
+            (false, Some(old)) => format!(
+                "Secret: {}\nPreviously bound origin: {old}\nNew target origin: {}\n\nConfirm ONLY if `{}` in your keychain belongs to `{}`; otherwise your previous provider's key would be sent to the new host.",
+                chosen.secret_name, parsed.origin, chosen.secret_name, parsed.origin
+            ),
+            (false, None) => format!(
+                "Secret: {}\nPreviously bound origin: none\nNew target origin: {}\n\nConfirm ONLY if `{}` in your keychain belongs to `{}`.",
+                chosen.secret_name, parsed.origin, chosen.secret_name, parsed.origin
+            ),
+        };
+        if !host::confirm(title, &body)? {
+            return Ok(Some(if zh {
+                "已取消：密钥绑定未更改。".into()
+            } else {
+                "Cancelled — API key binding unchanged.".into()
+            }));
+        }
+
+        let bound = config::set_bound_secret_origin(chosen.secret_name, &parsed.origin)?;
+        self.pending_binding_target = None;
+        let updated = TranslationConfig::load();
+        refresh_status_menu(&updated);
+        self.post_config_only(&updated);
+        Ok(Some(if zh {
+            format!("已将密钥 `{}` 绑定到 `{bound}`。", chosen.secret_name)
+        } else {
+            format!("Bound `{}` to `{bound}`.", chosen.secret_name)
+        }))
     }
 
     fn extract_with_mode(
@@ -1915,29 +2205,51 @@ pub fn refresh_status_menu(cfg: &TranslationConfig) {
         if zh { "清空翻译缓存" } else { "Clear Cache" },
         "clear-cache",
     ));
-    let needs_setup = match cfg.engine {
-        EngineId::Openai => {
-            !host::secret_is_set("openai-api-key") && !config::is_loopback_url(&cfg.openai_base_url)
+    let active_secret_check = match cfg.engine {
+        EngineId::Openai => Some(cfg.inspect_openai_secret()),
+        EngineId::Deepl => Some(cfg.inspect_deepl_secret()),
+        EngineId::Microsoft if cfg.microsoft_mode == "azure" => {
+            Some(cfg.inspect_microsoft_azure_secret())
         }
-        EngineId::Deepl => !host::secret_is_set("deepl-api-key"),
-        EngineId::Microsoft => {
-            cfg.microsoft_mode == "azure" && !host::secret_is_set("microsoft-api-key")
-        }
-        EngineId::Google => {
-            cfg.google_mode == "cloud-api" && !host::secret_is_set("google-api-key")
-        }
-        EngineId::Youdao => {
-            cfg.youdao_app_key.trim().is_empty() || cfg.youdao_app_secret.trim().is_empty()
-        }
-        EngineId::Baidu => {
-            cfg.baidu_app_id.trim().is_empty() || cfg.baidu_secret_key.trim().is_empty()
-        }
-        EngineId::Alibaba => {
-            cfg.alibaba_access_key_id.trim().is_empty()
-                || cfg.alibaba_access_key_secret.trim().is_empty()
+        _ => None,
+    };
+    let needs_binding = matches!(
+        active_secret_check,
+        Some(EndpointSecretCheck::NeedsBinding { .. })
+    );
+    let needs_setup = if needs_binding {
+        false
+    } else if let Some(check) = &active_secret_check {
+        !check.is_ready()
+    } else {
+        match cfg.engine {
+            EngineId::Google => {
+                cfg.google_mode == "cloud-api" && !host::secret_is_set("google-api-key")
+            }
+            EngineId::Youdao => {
+                cfg.youdao_app_key.trim().is_empty() || cfg.youdao_app_secret.trim().is_empty()
+            }
+            EngineId::Baidu => {
+                cfg.baidu_app_id.trim().is_empty() || cfg.baidu_secret_key.trim().is_empty()
+            }
+            EngineId::Alibaba => {
+                cfg.alibaba_access_key_id.trim().is_empty()
+                    || cfg.alibaba_access_key_secret.trim().is_empty()
+            }
+            _ => false,
         }
     };
-    if needs_setup {
+    if needs_binding {
+        menu.push(StatusMenuEntry::Separator);
+        menu.push(StatusMenuEntry::action(
+            if zh {
+                "绑定 API 密钥到当前端点..."
+            } else {
+                "Bind API Key to Current Endpoint..."
+            },
+            "bind-endpoint-key",
+        ));
+    } else if needs_setup {
         menu.push(StatusMenuEntry::Separator);
         menu.push(StatusMenuEntry::action(
             if zh {
@@ -2169,6 +2481,9 @@ impl Plugin for TranslationPlugin {
                 ) {
                     Ok(r) => r,
                     Err(err) => {
+                        if matches!(err, Error::Invalid(_)) {
+                            self.maybe_notify_binding_for_engine(cfg.engine, &cfg);
+                        }
                         let title = if cfg.is_zh() { "连接测试失败" } else { "Connection Test Failed" };
                         let _ = host::message(NotificationLevel::Error, title, &err.to_string());
                         return Err(err);
@@ -2197,6 +2512,7 @@ impl Plugin for TranslationPlugin {
                 );
                 Ok(Some(msg))
             }
+            "bind-endpoint-key" => self.handle_bind_endpoint_key(ctx, &cfg, arg),
             "retry-pending-request" => {
                 let Some(pending) = self.pending_request.take() else {
                     return Ok(None);
@@ -2730,7 +3046,12 @@ impl TranslationPlugin {
                             &cfg,
                         );
                     }
-                    Err(err) => self.post_error_to_view(op, &err),
+                    Err(err) => {
+                        if matches!(err, Error::Invalid(_)) {
+                            self.maybe_notify_binding_for_engine(engine, &cfg);
+                        }
+                        self.post_error_to_view(op, &err);
+                    }
                 }
             }
             "compare-engines" => {
@@ -2834,7 +3155,12 @@ impl TranslationPlugin {
                             &cfg,
                         );
                     }
-                    Err(err) => self.post_error_to_view(op, &err),
+                    Err(err) => {
+                        if matches!(err, Error::Invalid(_)) {
+                            self.maybe_notify_binding_for_tts(&eff_cfg);
+                        }
+                        self.post_error_to_view(op, &err);
+                    }
                 }
             }
             "translate-clipboard" => {
@@ -3432,6 +3758,9 @@ impl TranslationPlugin {
                         );
                     }
                     Err(err) => {
+                        if matches!(err, Error::Invalid(_)) {
+                            self.maybe_notify_binding_for_engine(engine, &cfg);
+                        }
                         let title = if cfg.is_zh() { "连接测试失败" } else { "Connection Test Failed" };
                         let _ = host::message(NotificationLevel::Error, title, &err.to_string());
                         self.broadcast_view_and_tabs(
@@ -4832,6 +5161,11 @@ mod tests {
         host.set_setting("openaiBaseUrl", "\"https://api.deepseek.com/v1\"");
         host.set_secret("openai-api-key", "sk-ds");
         let mut plugin = TranslationPlugin::default();
+        // Explicitly bind `openai-api-key` to custom origin `https://api.deepseek.com` first.
+        host.answer_next_prompt(Some(&[]));
+        plugin
+            .run_command("bind-endpoint-key", &host.invocation(), Some("openai"))
+            .unwrap();
 
         plugin
             .handle(
@@ -4853,7 +5187,15 @@ mod tests {
         ]);
         host2.set_setting("openaiBaseUrl", "\"https://api.deepseek.com/v1\"");
         host2.set_secret("openai-api-key", "sk-ds");
-        host2.on_fetch(|_| {
+        host2.answer_next_prompt(Some(&[]));
+        plugin
+            .run_command("bind-endpoint-key", &host2.invocation(), Some("openai"))
+            .unwrap();
+        host2.on_fetch(|req| {
+            assert!(
+                req.headers
+                    .contains(&("Authorization".into(), "Bearer sk-ds".into()))
+            );
             Ok(HttpResponse {
                 status: 200,
                 headers: vec![],
@@ -5961,5 +6303,122 @@ mod tests {
         assert!(rendered.contains("翻译后的文档。"), "{rendered}");
         assert!(host.tasks().last().unwrap().ended);
         assert!(!host.timers().contains_key(RENDERED_DOC_TIMER_ID));
+    }
+
+    #[test]
+    fn bind_endpoint_key_command_confirms_manifest_has_no_net_http_and_notifies_on_switch() {
+        let manifest = include_str!("../plugin.toml");
+        assert!(
+            !manifest.contains("\"net.http:setting:"),
+            "plugin manifest must not declare net.http:setting:* capabilities"
+        );
+
+        let host = MockHost::install().with_capabilities(&[
+            "storage",
+            "secrets",
+            "net:api.openai.com",
+            "net:api.deepseek.com",
+        ]);
+        host.set_setting("engine", "\"openai\"");
+        host.set_setting("openaiBaseUrl", "\"https://api.deepseek.com/v1\"");
+        host.set_secret("openai-api-key", "sk-provider-key");
+        host.on_fetch(|req| {
+            assert!(req.url.starts_with("https://api.deepseek.com/"));
+            assert!(
+                req.headers
+                    .contains(&("Authorization".into(), "Bearer sk-provider-key".into()))
+            );
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: r#"{"choices":[{"message":{"content":"缓存"}}]}"#.as_bytes().to_vec(),
+            })
+        });
+
+        let mut plugin = TranslationPlugin::default();
+        // Unbound custom endpoint reports unconfigured in snapshot and refuses without network fetch.
+        let snap_before = TranslationConfig::load().snapshot();
+        assert!(
+            !snap_before
+                .engines
+                .iter()
+                .find(|e| e.id == "openai")
+                .unwrap()
+                .configured
+        );
+
+        plugin
+            .handle(
+                VIEW,
+                ViewEvent::Message(
+                    r#"{"op":"translate","text":"cache","engine":"openai","sourceLang":"en","targetLang":"zh-CN"}"#
+                        .into(),
+                ),
+                &host.invocation(),
+            )
+            .unwrap();
+        assert_eq!(host.requests().len(), 0, "unbound endpoint must not issue HTTP requests");
+        let notifs = host.notifications_with_actions();
+        assert_eq!(notifs.len(), 1);
+        assert_eq!(notifs[0].actions[0].command, "bind-endpoint-key");
+
+        // Cancelling host::confirm leaves binding untouched.
+        host.answer_next_prompt(None);
+        let cancel_msg = plugin
+            .run_command("bind-endpoint-key", &host.invocation(), None)
+            .unwrap()
+            .unwrap();
+        assert!(cancel_msg.contains("Cancelled"));
+        assert!(config::bound_secret_origin("openai-api-key").is_none());
+
+        // Plain HTTP endpoints cannot be bound.
+        host.set_setting("openaiBaseUrl", "\"http://api.deepseek.com/v1\"");
+        assert!(
+            plugin
+                .run_command("bind-endpoint-key", &host.invocation(), Some("openai"))
+                .is_err()
+        );
+        host.set_setting("openaiBaseUrl", "\"http://localhost:11434/v1\"");
+        assert!(
+            plugin
+                .run_command("bind-endpoint-key", &host.invocation(), Some("openai"))
+                .is_err()
+        );
+
+        // Confirming bind-endpoint-key on HTTPS persists binding and enables requests.
+        host.set_setting("openaiBaseUrl", "\"https://api.deepseek.com/v1\"");
+        host.answer_next_prompt(Some(&[]));
+        let ok_msg = plugin
+            .run_command("bind-endpoint-key", &host.invocation(), None)
+            .unwrap()
+            .unwrap();
+        assert!(ok_msg.contains("https://api.deepseek.com"));
+        assert_eq!(
+            config::bound_secret_origin("openai-api-key").as_deref(),
+            Some("https://api.deepseek.com")
+        );
+
+        let snap_after = TranslationConfig::load().snapshot();
+        assert!(
+            snap_after
+                .engines
+                .iter()
+                .find(|e| e.id == "openai")
+                .unwrap()
+                .configured
+        );
+
+        plugin
+            .handle(
+                VIEW,
+                ViewEvent::Message(
+                    r#"{"op":"translate","text":"cache","engine":"openai","sourceLang":"en","targetLang":"zh-CN"}"#
+                        .into(),
+                ),
+                &host.invocation(),
+            )
+            .unwrap();
+        assert_eq!(host.requests().len(), 1);
+        assert!(host.view_messages().iter().any(|(_, m)| m.contains("缓存")));
     }
 }

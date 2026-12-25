@@ -1,12 +1,12 @@
 id = "ruyimg.translation"
 name = "Translation"
-version = "0.5.1"
-description = "YiiGuxing TranslationPlugin for OpenIDEA: 7 translation engines with Multi-Engine Compare, Google spell check & Velocity OpenAI prompts, 6 TTS backends (Edge, Azure, Youdao, Google, OpenAI, Browser), multi-cursor Translate & Replace with naming styles & keepFormat, inline comment/doc & .ipynb translation with tag protection, Word Book with 7 export/import formats, Tag Manager & rendered doc translation toggle, Word of the Day (30 commands, 4 settings pages, zero high-risk permissions)."
+version = "0.5.2"
+description = "YiiGuxing TranslationPlugin for OpenIDEA: 7 translation engines with Multi-Engine Compare, Google spell check & Velocity OpenAI prompts, 6 TTS backends (Edge, Azure, Youdao, Google, OpenAI, Browser), multi-cursor Translate & Replace with naming styles & keepFormat, inline comment/doc & .ipynb translation with tag protection, Word Book with 7 export/import formats, Tag Manager & rendered doc translation toggle, Word of the Day (31 commands, 4 settings pages, zero high-risk permissions)."
 description-file = "DESCRIPTION.md"
 authors = ["ruyimg"]
 homepage = "https://github.com/RuyimgByCN/openidea-translation"
 license = "Apache-2.0"
-change-notes = "0.5.1 — Added customizable translation popup size and position settings (popupPosition with auto, near-selection, and all 9 anchors; popupWidth; popupHeight; and popupAdaptiveHeight with scrolling for long translations) (#7)."
+change-notes = "0.5.2 — Security hardening: bound stored API keys (`openai-api-key`, `openai-tts-api-key`, `deepl-api-key`, `microsoft-api-key`) to their exact HTTPS origin so switching provider endpoints never sends an old key to a new host, added explicit `Translation: Bind API Key to Current Endpoint` confirmation (`bind-endpoint-key`), enforced HTTPS for all requests carrying credentials, kept loopback endpoints usable keyless without attaching stored API keys, and removed `net.http:setting:*` capabilities."
 change-notes-file = "CHANGELOG.md"
 categories = ["tools", "ai"]
 engines.openidea = "^1.26"
@@ -58,13 +58,9 @@ optional = [
   "net:speech.platform.bing.com",
   "net:*.tts.speech.microsoft.com",
   "net:setting:openaiBaseUrl",
-  "net.http:setting:openaiBaseUrl",
   "net:setting:deeplCustomUrl",
-  "net.http:setting:deeplCustomUrl",
   "net:setting:microsoftCustomEndpoint",
-  "net.http:setting:microsoftCustomEndpoint",
   "net:setting:openaiTtsBaseUrl",
-  "net.http:setting:openaiTtsBaseUrl",
   "net:ask",
 ]
 
@@ -92,30 +88,26 @@ optional = [
 "net:mt.cn-hangzhou.aliyuncs.com" = "Call regional Alibaba Cloud Machine Translation endpoint"
 "net:speech.platform.bing.com" = "Stream Edge Neural Speech WebSocket TTS"
 "net:*.tts.speech.microsoft.com" = "Synthesize speech with Azure Cognitive Services Neural TTS"
-"net:setting:openaiBaseUrl" = "Connect to the configured OpenAI-compatible base URL (openaiBaseUrl)"
-"net.http:setting:openaiBaseUrl" = "Connect over plain HTTP to the configured OpenAI-compatible base URL (openaiBaseUrl)"
-"net:setting:deeplCustomUrl" = "Connect to the configured DeepL custom endpoint URL (deeplCustomUrl)"
-"net.http:setting:deeplCustomUrl" = "Connect over plain HTTP to the configured DeepL custom endpoint URL (deeplCustomUrl)"
-"net:setting:microsoftCustomEndpoint" = "Connect to the configured Microsoft custom endpoint (microsoftCustomEndpoint)"
-"net.http:setting:microsoftCustomEndpoint" = "Connect over plain HTTP to the configured Microsoft custom endpoint (microsoftCustomEndpoint)"
-"net:setting:openaiTtsBaseUrl" = "Connect to the configured OpenAI TTS base URL (openaiTtsBaseUrl)"
-"net.http:setting:openaiTtsBaseUrl" = "Connect over plain HTTP to the configured OpenAI TTS base URL (openaiTtsBaseUrl)"
+"net:setting:openaiBaseUrl" = "Connect to the configured OpenAI-compatible HTTPS or keyless loopback base URL (openaiBaseUrl)"
+"net:setting:deeplCustomUrl" = "Connect over HTTPS to the configured DeepL custom endpoint URL (deeplCustomUrl)"
+"net:setting:microsoftCustomEndpoint" = "Connect over HTTPS to the configured Microsoft custom endpoint (microsoftCustomEndpoint)"
+"net:setting:openaiTtsBaseUrl" = "Connect to the configured OpenAI TTS HTTPS or keyless loopback base URL (openaiTtsBaseUrl)"
 "net:ask" = "Connect to user-configured custom Google or third-party translation endpoints on approval"
 
 [[contributes.secrets]]
 name = "openai-api-key"
 label = "OpenAI / Compatible API Key"
-description = "Stored in the OS keychain and injected into Authorization headers for OpenAI / compatible LLM and TTS requests."
+description = "Stored in the OS keychain, bound to an exact HTTPS origin, and injected into Authorization headers only for that bound OpenAI / compatible endpoint."
 
 [[contributes.secrets]]
 name = "deepl-api-key"
 label = "DeepL Auth Key"
-description = "Stored in the OS keychain and injected into DeepL-Auth-Key headers for DeepL Free or Pro API."
+description = "Stored in the OS keychain, bound to an exact HTTPS origin, and injected into DeepL-Auth-Key headers only for that bound DeepL endpoint."
 
 [[contributes.secrets]]
 name = "microsoft-api-key"
 label = "Azure Translator Subscription Key"
-description = "Stored in the OS keychain and injected into Ocp-Apim-Subscription-Key headers when Microsoft mode is set to azure."
+description = "Stored in the OS keychain, bound to an exact HTTPS origin, and injected into Ocp-Apim-Subscription-Key headers when Microsoft mode is set to azure."
 
 [[contributes.secrets]]
 name = "google-api-key"
@@ -125,7 +117,7 @@ description = "Stored in the OS keychain and injected into X-Goog-Api-Key header
 [[contributes.secrets]]
 name = "openai-tts-api-key"
 label = "OpenAI TTS API Key (Optional)"
-description = "Optional separate API key stored in the OS keychain for OpenAI / compatible /audio/speech endpoints. Falls back to openai-api-key when unset."
+description = "Optional separate API key stored in the OS keychain and bound to an exact HTTPS origin for /audio/speech endpoints. Falls back to openai-api-key only when origins match."
 
 [[contributes.secrets]]
 name = "azure-speech-api-key"
@@ -221,6 +213,10 @@ schema = "settings/engines.json"
 title = "Test Connection"
 command = "test-connection"
 
+[[contributes.settings.pages.actions]]
+title = "Bind API Key to Endpoint"
+command = "bind-endpoint-key"
+
 [[contributes.settings.pages]]
 id = "replace-doc"
 title = "Replace & Document"
@@ -230,6 +226,10 @@ schema = "settings/replace_and_doc.json"
 id = "tts"
 title = "Text-to-Speech"
 schema = "settings/tts.json"
+
+[[contributes.settings.pages.actions]]
+title = "Bind API Key to Endpoint"
+command = "bind-endpoint-key"
 
 # --- Commands ---
 
@@ -334,6 +334,11 @@ category = "Translation"
 [[contributes.commands]]
 id = "test-connection"
 title = "Translation: Test Active Engine Connection"
+category = "Translation"
+
+[[contributes.commands]]
+id = "bind-endpoint-key"
+title = "Translation: Bind API Key to Current Endpoint"
 category = "Translation"
 
 [[contributes.commands]]
@@ -457,6 +462,10 @@ command = "switch-target-language"
 [[contributes.menus]]
 menu = "tools"
 command = "test-connection"
+
+[[contributes.menus]]
+menu = "tools"
+command = "bind-endpoint-key"
 
 # --- Keymaps ---
 

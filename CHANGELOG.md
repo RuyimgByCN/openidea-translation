@@ -1,3 +1,11 @@
+## 0.5.2 (OpenIDEA API 1.26)
+
+- **Endpoint-bound API keys & HTTPS enforcement**:
+  - Bound stored endpoint secrets (`openai-api-key`, `openai-tts-api-key`, `deepl-api-key`, `microsoft-api-key`) to their exact canonical HTTPS origin (`scheme://host[:port]`). Switching `openaiBaseUrl`, `openaiTtsBaseUrl`, `deeplCustomUrl`, or `microsoftCustomEndpoint` to a different provider or custom host refuses to attach a key bound to another origin (or unbound custom origin) across regular requests, SSE streaming, and TTS fallback.
+  - Added explicit **Translation: Bind API Key to Current Endpoint** (`bind-endpoint-key`, also available from *Tools*, Settings page actions, status bar menu, and refusal notifications) requiring explicit user confirmation (`host::confirm`) before binding or re-binding a secret to an HTTPS origin.
+  - Kept loopback OpenAI / OpenAI TTS endpoints (`http://localhost`, `http://127.0.0.1`, `http://[::1]`, and unbound HTTPS loopback) usable **keyless** without ever attaching stored API keys.
+  - Required HTTPS for all requests carrying credentials and removed `net.http:setting:*` capabilities from `plugin.toml`.
+
 ## 0.5.1 (OpenIDEA API 1.26)
 
 - Added customizable **Translation Popup** settings under *Settings › Translation › General* (#7):
