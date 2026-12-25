@@ -1,5 +1,5 @@
 use crate::config::{
-    EndpointAuth, EngineId, OPENAI_DEFAULT_ORIGIN, TranslationConfig, resolve_endpoint_secret,
+    EndpointAuth, EngineId, TranslationConfig, resolve_endpoint_secret,
 };
 use crate::languages::{
     deepl_supports_formality, normalize_detected_code, to_alibaba_code, to_baidu_code,
@@ -655,14 +655,14 @@ fn translate_microsoft(
     let to = to_microsoft_code(target_lang).unwrap_or("en");
     let from = to_microsoft_code(source_lang);
 
-    let (resp_body, azure_base_url, azure_default_origin) = if cfg.microsoft_mode == "azure" {
+    let (resp_body, azure_base_url) = if cfg.microsoft_mode == "azure" {
         let mut query = format!("api-version=3.0&to={}", percent_encode_rfc3986(to));
         if let Some(f) = from {
             query.push_str(&format!("&from={}", percent_encode_rfc3986(f)));
         }
-        let (base, default_origin) = cfg.microsoft_azure_base_url();
+        let base = cfg.microsoft_azure_base_url();
         let url = format!("{base}/translate?{query}");
-        let auth = resolve_endpoint_secret("microsoft-api-key", &url, default_origin, false)?;
+        let auth = resolve_endpoint_secret("microsoft-api-key", &url, false)?;
         let EndpointAuth::AttachSecret { secret_name, .. } = auth else {
             return Err(Error::Invalid(
                 "Microsoft Azure mode requires secret `microsoft-api-key` in Settings -> Plugins"
@@ -679,7 +679,7 @@ fn translate_microsoft(
         let resp = host::fetch(&req)?;
         let txt = resp.text();
         check_http_status(resp.status, &txt, "Microsoft Azure Translator")?;
-        (txt, Some(base), default_origin)
+        (txt, Some(base))
     } else {
         let from_param = from.map(percent_encode_rfc3986).unwrap_or_default();
         let url = format!(
@@ -692,7 +692,7 @@ fn translate_microsoft(
         let resp = host::fetch(&req)?;
         let txt = resp.text();
         check_http_status(resp.status, &txt, "Microsoft Translator")?;
-        (txt, None, None)
+        (txt, None)
     };
 
     let v: Value = serde_json::from_str(&resp_body)
@@ -731,12 +731,9 @@ fn translate_microsoft(
                 percent_encode_rfc3986(ms_from),
                 percent_encode_rfc3986(to)
             );
-            if let Ok(EndpointAuth::AttachSecret { secret_name, .. }) = resolve_endpoint_secret(
-                "microsoft-api-key",
-                &dict_url,
-                azure_default_origin,
-                false,
-            ) {
+            if let Ok(EndpointAuth::AttachSecret { secret_name, .. }) =
+                resolve_endpoint_secret("microsoft-api-key", &dict_url, false)
+            {
                 let mut dreq = HttpRequest::post(&dict_url, json!([{ "Text": text }]).to_string())
                     .header("Content-Type", "application/json")
                     .header(
@@ -940,12 +937,7 @@ fn translate_openai(
     allow_stream: bool,
 ) -> Result<TranslationResult, Error> {
     let url = cfg.openai_chat_url()?;
-    let auth = resolve_endpoint_secret(
-        "openai-api-key",
-        &url,
-        Some(OPENAI_DEFAULT_ORIGIN),
-        true,
-    )?;
+    let auth = resolve_endpoint_secret("openai-api-key", &url, true)?;
 
     let custom_template = if is_document {
         cfg.openai_document_prompt.trim()
@@ -1190,8 +1182,8 @@ fn translate_deepl(
     target_lang: &str,
     cfg: &TranslationConfig,
 ) -> Result<TranslationResult, Error> {
-    let (url, default_origin) = cfg.deepl_endpoint_url()?;
-    let auth = resolve_endpoint_secret("deepl-api-key", &url, default_origin, false)?;
+    let url = cfg.deepl_endpoint_url()?;
+    let auth = resolve_endpoint_secret("deepl-api-key", &url, false)?;
     let EndpointAuth::AttachSecret { secret_name, .. } = auth else {
         return Err(Error::Invalid(
             "DeepL requires secret `deepl-api-key` in Settings -> Plugins".into(),
@@ -1736,11 +1728,13 @@ mod tests {
         assert_eq!(r1.source_lang, "en");
         assert!(host.requests().iter().all(|r| !r.url.contains("/translate/auth")));
 
-        // Azure mode injects secret header + dictionary lookup
+        // Azure mode requires explicit origin binding even for the official endpoint before sending key
         host.set_setting("microsoftMode", "\"azure\"");
         host.set_setting("microsoftRegion", "\"eastasia\"");
         host.set_secret("microsoft-api-key", "az-secret");
         let cfg_az = TranslationConfig::load();
+        assert!(translate_with_engine(EngineId::Microsoft, "token", "token", "en", "zh-CN", &cfg_az).is_err());
+        crate::config::set_bound_secret_origin("microsoft-api-key", crate::config::MICROSOFT_DEFAULT_ORIGIN).unwrap();
         let r2 = translate_with_engine(EngineId::Microsoft, "token", "token", "en", "zh-CN", &cfg_az).unwrap();
         assert_eq!(r2.translation, "令牌");
         assert_eq!(r2.dict[0].pos, "noun");
@@ -1779,6 +1773,7 @@ mod tests {
     fn openai_supports_structured_dict_ollama_and_fallback() {
         let host = MockHost::install().with_capabilities(&["storage", "secrets", "net:api.openai.com", "net:localhost"]);
         host.set_secret("openai-api-key", "sk-openai-1");
+        crate::config::set_bound_secret_origin("openai-api-key", crate::config::OPENAI_DEFAULT_ORIGIN).unwrap();
         host.on_fetch(|req| {
             let body: Value = serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
             let user_text = body["messages"][1]["content"].as_str().unwrap();
@@ -1857,16 +1852,61 @@ mod tests {
             })
         });
 
-        // 1. Default official OpenAI origin binds `openai-api-key` to https://api.openai.com.
+        // 1. Existing unbound legacy key MUST be refused even at default https://api.openai.com
+        // (zero HTTP calls and no silent auto-binding).
         let cfg_openai = TranslationConfig::load();
         let long_sentence = "This is a longer sentence that exercises the streaming and regular paths.";
+        assert!(
+            translate_with_engine(EngineId::Openai, "hello", "hello", "en", "zh-CN", &cfg_openai)
+                .is_err(),
+            "unbound legacy key must be refused on short request at default OpenAI origin"
+        );
+        assert!(
+            translate_with_engine(
+                EngineId::Openai,
+                long_sentence,
+                long_sentence,
+                "en",
+                "zh-CN",
+                &cfg_openai
+            )
+            .is_err(),
+            "unbound legacy key must be refused on streaming request at default OpenAI origin"
+        );
+        assert_eq!(host.requests().len(), 0);
+        assert!(crate::config::bound_secret_origin("openai-api-key").is_none());
+
+        // Loopback still works keyless even when an unbound legacy key exists in keychain.
+        host.set_setting("openaiBaseUrl", "\"http://127.0.0.1:11434/v1\"");
+        translate_with_engine(
+            EngineId::Openai,
+            "hello",
+            "hello",
+            "en",
+            "zh-CN",
+            &TranslationConfig::load(),
+        )
+        .unwrap();
+        assert!(
+            !host
+                .requests()
+                .last()
+                .unwrap()
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("Authorization"))
+        );
+
+        // Explicitly bind `openai-api-key` to https://api.openai.com and verify default works.
+        host.set_setting("openaiBaseUrl", "\"https://api.openai.com/v1\"");
+        crate::config::set_bound_secret_origin("openai-api-key", crate::config::OPENAI_DEFAULT_ORIGIN).unwrap();
         let res = translate_with_engine(
             EngineId::Openai,
             long_sentence,
             long_sentence,
             "en",
             "zh-CN",
-            &cfg_openai,
+            &TranslationConfig::load(),
         )
         .unwrap();
         assert_eq!(res.translation, "译文");
@@ -1875,7 +1915,7 @@ mod tests {
             Some("https://api.openai.com")
         );
         let req_count_after_openai = host.requests().len();
-        assert!(req_count_after_openai >= 1);
+        assert!(req_count_after_openai >= 2);
 
         // 2. Switching to another provider, alternate port, spoofed suffix, or plain HTTP remote
         // must fail before issuing ANY HTTP request (neither stream nor regular fetch).
@@ -1919,7 +1959,6 @@ mod tests {
             resolve_endpoint_secret(
                 "openai-api-key",
                 "http://[::1]:11434/v1/chat/completions",
-                Some(OPENAI_DEFAULT_ORIGIN),
                 true,
             )
             .unwrap(),
@@ -2071,6 +2110,12 @@ mod tests {
         ]);
         host.set_secret("deepl-api-key", "dl-key");
         host.set_setting("deeplFormality", "\"more\"");
+        // Unbound legacy deepl-api-key must be refused even at official api-free.deepl.com.
+        assert!(
+            translate_with_engine(EngineId::Deepl, "hello", "hello", "auto", "zh-CN", &TranslationConfig::load())
+                .is_err()
+        );
+        crate::config::set_bound_secret_origin("deepl-api-key", crate::config::DEEPL_FREE_ORIGIN).unwrap();
         host.set_setting("youdaoAppKey", "\"yd-app\"");
         host.set_setting("youdaoAppSecret", "\"yd-sec\"");
         host.set_setting("baiduAppId", "\"bd-app\"");

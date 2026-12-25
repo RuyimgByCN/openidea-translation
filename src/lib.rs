@@ -639,13 +639,13 @@ impl TranslationPlugin {
                 "密钥 `{secret_name}` 当前绑定到 `{prev}`，不会发送到 `{target_origin}`。确认该密钥属于新端点后，请点击下方按钮绑定。"
             ),
             (true, None) => format!(
-                "密钥 `{secret_name}` 尚未绑定到自定义端点 `{target_origin}`。确认该密钥属于此端点后，请点击下方按钮绑定。"
+                "密钥 `{secret_name}` 尚未绑定到端点 `{target_origin}`。确认该密钥属于此端点后，请点击下方按钮绑定。"
             ),
             (false, Some(prev)) => format!(
                 "Secret `{secret_name}` is bound to `{prev}` and will not be sent to `{target_origin}`. Confirm it belongs to this endpoint before binding."
             ),
             (false, None) => format!(
-                "Secret `{secret_name}` is not bound to custom endpoint `{target_origin}`. Confirm it belongs to this endpoint before binding."
+                "Secret `{secret_name}` is not bound to endpoint `{target_origin}`. Confirm it belongs to this endpoint before binding."
             ),
         };
         let label = if zh { "绑定密钥..." } else { "Bind API Key..." };
@@ -736,7 +736,6 @@ impl TranslationPlugin {
                             config::inspect_endpoint_secret(
                                 t.secret_name,
                                 &t.url,
-                                t.default_official_origin,
                                 t.allow_keyless_loopback,
                             ),
                             EndpointSecretCheck::NeedsBinding { .. }
@@ -753,7 +752,6 @@ impl TranslationPlugin {
                         config::inspect_endpoint_secret(
                             t.secret_name,
                             &t.url,
-                            t.default_official_origin,
                             t.allow_keyless_loopback,
                         ),
                         EndpointSecretCheck::NeedsBinding { .. }
@@ -875,7 +873,7 @@ impl TranslationPlugin {
                 chosen.secret_name, parsed.origin, chosen.secret_name, parsed.origin
             ),
             (true, None) => format!(
-                "密钥：{}\n原绑定来源：无（未绑定）\n新绑定来源：{}\n\n仅当您确认钥匙串中的 `{}` 确实属于 `{}` 时再确认。",
+                "密钥：{}\n原绑定来源：无（未绑定）\n新绑定来源：{}\n\n仅当您确认钥匙串中的 `{}` 确实属于 `{}`（而非其他服务商的密钥）时再确认。",
                 chosen.secret_name, parsed.origin, chosen.secret_name, parsed.origin
             ),
             (false, Some(old)) => format!(
@@ -883,7 +881,7 @@ impl TranslationPlugin {
                 chosen.secret_name, parsed.origin, chosen.secret_name, parsed.origin
             ),
             (false, None) => format!(
-                "Secret: {}\nPreviously bound origin: none\nNew target origin: {}\n\nConfirm ONLY if `{}` in your keychain belongs to `{}`.",
+                "Secret: {}\nPreviously bound origin: none\nNew target origin: {}\n\nConfirm ONLY if `{}` in your keychain belongs to `{}` (not another provider).",
                 chosen.secret_name, parsed.origin, chosen.secret_name, parsed.origin
             ),
         };
@@ -2296,7 +2294,7 @@ impl Plugin for TranslationPlugin {
     ) -> Result<Option<String>, Error> {
         let cfg = TranslationConfig::load();
         self.maybe_bind_wotd_to_window(&cfg);
-        match id {
+        let result = match id {
             "translate" => self.handle_translate_command_with_mode(ctx, &cfg, None, None),
             "translate-inclusive" => {
                 self.handle_translate_command_with_mode(ctx, &cfg, Some("inclusive"), None)
@@ -2568,7 +2566,20 @@ impl Plugin for TranslationPlugin {
                 }
             }
             _ => Err(Error::NotFound(format!("command {id}"))),
+        };
+        if matches!(result, Err(Error::Invalid(_))) && id != "bind-endpoint-key" && id != "test-connection" {
+            if id == "speak-selection" {
+                self.maybe_notify_binding_for_tts(&cfg);
+            } else {
+                let target_engine = if id == "translate-with-engine" {
+                    arg.and_then(EngineId::parse).unwrap_or(cfg.engine)
+                } else {
+                    cfg.engine
+                };
+                self.maybe_notify_binding_for_engine(target_engine, &cfg);
+            }
         }
+        result
     }
 
     fn handle_events(&mut self, events: &[Event], ctx: &Invocation) {
@@ -6417,6 +6428,105 @@ mod tests {
                 ),
                 &host.invocation(),
             )
+            .unwrap();
+        assert_eq!(host.requests().len(), 1);
+        assert!(host.view_messages().iter().any(|(_, m)| m.contains("缓存")));
+    }
+
+    #[test]
+    fn unbound_legacy_key_requires_explicit_confirm_even_at_default_openai_endpoint() {
+        let host = MockHost::install().with_capabilities(&[
+            "storage",
+            "secrets",
+            "clipboard",
+            "clipboard.read",
+            "net:api.openai.com",
+        ]);
+        // Simulate upgrading from 0.5.0: an existing openai-api-key exists with NO bound_origin,
+        // and openaiBaseUrl is at the default official endpoint https://api.openai.com/v1.
+        host.set_setting("engine", "\"openai\"");
+        host.set_secret("openai-api-key", "sk-legacy-third-party-key");
+        host.set_clipboard(Some("cache"), None);
+        host.on_fetch(|req| {
+            assert!(req.url.starts_with("https://api.openai.com/"));
+            assert!(
+                req.headers
+                    .contains(&("Authorization".into(), "Bearer sk-legacy-third-party-key".into()))
+            );
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: r#"{"choices":[{"message":{"content":"缓存"}}]}"#.as_bytes().to_vec(),
+            })
+        });
+
+        let mut plugin = TranslationPlugin::default();
+        // Snapshot reports OpenAI unconfigured until explicitly bound.
+        assert!(
+            !TranslationConfig::load()
+                .snapshot()
+                .engines
+                .iter()
+                .find(|e| e.id == "openai")
+                .unwrap()
+                .configured
+        );
+
+        // Command path must refuse without sending any request or silently auto-binding.
+        assert!(
+            plugin
+                .run_command("translate-clipboard", &host.invocation(), None)
+                .is_err()
+        );
+        assert_eq!(host.requests().len(), 0);
+        assert!(config::bound_secret_origin("openai-api-key").is_none());
+        assert_eq!(host.notifications_with_actions().len(), 1);
+        assert_eq!(
+            host.notifications_with_actions()[0].actions[0].command,
+            "bind-endpoint-key"
+        );
+
+        // WebView path also refuses without sending any request or auto-binding.
+        plugin
+            .handle(
+                VIEW,
+                ViewEvent::Message(
+                    r#"{"op":"translate","text":"cache","engine":"openai","sourceLang":"en","targetLang":"zh-CN"}"#
+                        .into(),
+                ),
+                &host.invocation(),
+            )
+            .unwrap();
+        assert_eq!(host.requests().len(), 0);
+        assert!(config::bound_secret_origin("openai-api-key").is_none());
+
+        // Cancelling confirmation leaves the legacy key unbound and refused.
+        host.answer_next_prompt(None);
+        plugin
+            .run_command("bind-endpoint-key", &host.invocation(), None)
+            .unwrap();
+        assert!(config::bound_secret_origin("openai-api-key").is_none());
+        assert!(
+            plugin
+                .run_command("translate-clipboard", &host.invocation(), None)
+                .is_err()
+        );
+        assert_eq!(host.requests().len(), 0);
+
+        // Only after explicit confirmation does the default official endpoint bind and send the key.
+        host.answer_next_prompt(Some(&[]));
+        let msg = plugin
+            .run_command("bind-endpoint-key", &host.invocation(), None)
+            .unwrap()
+            .unwrap();
+        assert!(msg.contains("https://api.openai.com"));
+        assert_eq!(
+            config::bound_secret_origin("openai-api-key").as_deref(),
+            Some("https://api.openai.com")
+        );
+
+        plugin
+            .run_command("translate-clipboard", &host.invocation(), None)
             .unwrap();
         assert_eq!(host.requests().len(), 1);
         assert!(host.view_messages().iter().any(|(_, m)| m.contains("缓存")));

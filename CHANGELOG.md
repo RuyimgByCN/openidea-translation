@@ -1,3 +1,10 @@
+## 0.5.3 (OpenIDEA API 1.26)
+
+- **Strict explicit origin binding for all unbound keys (including official default endpoints)**:
+  - Removed the automatic default-origin binding branch in `inspect_endpoint_secret` / `resolve_endpoint_secret` so an existing unbound API key (`openai-api-key`, `openai-tts-api-key`, `deepl-api-key`, `microsoft-api-key`) saved under an earlier release can never be silently bound to or sent to an official default endpoint (e.g. `https://api.openai.com`) without explicit user confirmation via **Translation: Bind API Key to Current Endpoint** (`bind-endpoint-key`, `host::confirm`).
+  - Interactive commands now also show the one-click **Bind API Key...** warning notification when blocked by an unbound or mismatched endpoint key.
+  - Keyless loopback endpoints (`http://localhost`, `http://127.0.0.1`, `http://[::1]`, and unbound HTTPS loopback) remain usable without sending stored credentials.
+
 ## 0.5.2 (OpenIDEA API 1.26)
 
 - **Endpoint-bound API keys & HTTPS enforcement**:

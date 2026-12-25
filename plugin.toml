@@ -1,12 +1,12 @@
 id = "ruyimg.translation"
 name = "Translation"
-version = "0.5.2"
+version = "0.5.3"
 description = "YiiGuxing TranslationPlugin for OpenIDEA: 7 translation engines with Multi-Engine Compare, Google spell check & Velocity OpenAI prompts, 6 TTS backends (Edge, Azure, Youdao, Google, OpenAI, Browser), multi-cursor Translate & Replace with naming styles & keepFormat, inline comment/doc & .ipynb translation with tag protection, Word Book with 7 export/import formats, Tag Manager & rendered doc translation toggle, Word of the Day (31 commands, 4 settings pages, zero high-risk permissions)."
 description-file = "DESCRIPTION.md"
 authors = ["ruyimg"]
 homepage = "https://github.com/RuyimgByCN/openidea-translation"
 license = "Apache-2.0"
-change-notes = "0.5.2 — Security hardening: bound stored API keys (`openai-api-key`, `openai-tts-api-key`, `deepl-api-key`, `microsoft-api-key`) to their exact HTTPS origin so switching provider endpoints never sends an old key to a new host, added explicit `Translation: Bind API Key to Current Endpoint` confirmation (`bind-endpoint-key`), enforced HTTPS for all requests carrying credentials, kept loopback endpoints usable keyless without attaching stored API keys, and removed `net.http:setting:*` capabilities."
+change-notes = "0.5.3 — Security hardening: removed automatic default-origin binding so existing unbound API keys (`openai-api-key`, `openai-tts-api-key`, `deepl-api-key`, `microsoft-api-key`) always require explicit user confirmation via `Translation: Bind API Key to Current Endpoint` (`bind-endpoint-key`) at every destination, including official default endpoints (`https://api.openai.com`, DeepL, Azure). Includes all 0.5.2 exact-origin HTTPS binding and keyless loopback improvements."
 change-notes-file = "CHANGELOG.md"
 categories = ["tools", "ai"]
 engines.openidea = "^1.26"

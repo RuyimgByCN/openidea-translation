@@ -45,7 +45,6 @@ pub enum EndpointSecretCheck {
     ReadyWithSecret {
         secret_name: &'static str,
         origin: String,
-        needs_persist_default: bool,
     },
     ReadyKeylessLoopback {
         origin: String,
@@ -82,7 +81,6 @@ pub struct EndpointBindingTarget {
     pub label_en: &'static str,
     pub label_zh: &'static str,
     pub url: String,
-    pub default_official_origin: Option<&'static str>,
     pub allow_keyless_loopback: bool,
 }
 
@@ -747,80 +745,56 @@ impl TranslationConfig {
         }
     }
 
-    pub fn deepl_endpoint_url(&self) -> Result<(String, Option<&'static str>), Error> {
+    pub fn deepl_endpoint_url(&self) -> Result<String, Error> {
         match self.deepl_tier.as_str() {
-            "pro" => Ok((
-                format!("{DEEPL_PRO_ORIGIN}/v2/translate"),
-                Some(DEEPL_PRO_ORIGIN),
-            )),
+            "pro" => Ok(format!("{DEEPL_PRO_ORIGIN}/v2/translate")),
             "custom" => {
                 if self.deepl_custom_url.trim().is_empty() {
                     return Err(Error::Invalid(
                         "DeepL custom tier selected but `deeplCustomUrl` is empty".into(),
                     ));
                 }
-                Ok((self.deepl_custom_url.trim().to_owned(), None))
+                Ok(self.deepl_custom_url.trim().to_owned())
             }
-            _ => Ok((
-                format!("{DEEPL_FREE_ORIGIN}/v2/translate"),
-                Some(DEEPL_FREE_ORIGIN),
-            )),
+            _ => Ok(format!("{DEEPL_FREE_ORIGIN}/v2/translate")),
         }
     }
 
-    pub fn microsoft_azure_base_url(&self) -> (String, Option<&'static str>) {
+    pub fn microsoft_azure_base_url(&self) -> String {
         if self.microsoft_custom_endpoint.trim().is_empty() {
-            (
-                MICROSOFT_DEFAULT_ORIGIN.to_owned(),
-                Some(MICROSOFT_DEFAULT_ORIGIN),
-            )
+            MICROSOFT_DEFAULT_ORIGIN.to_owned()
         } else {
-            (
-                self.microsoft_custom_endpoint
-                    .trim()
-                    .trim_end_matches('/')
-                    .to_owned(),
-                None,
-            )
+            self.microsoft_custom_endpoint
+                .trim()
+                .trim_end_matches('/')
+                .to_owned()
         }
     }
 
     pub fn inspect_openai_secret(&self) -> EndpointSecretCheck {
         match self.openai_chat_url() {
-            Ok(url) => inspect_endpoint_secret(
-                "openai-api-key",
-                &url,
-                Some(OPENAI_DEFAULT_ORIGIN),
-                true,
-            ),
+            Ok(url) => inspect_endpoint_secret("openai-api-key", &url, true),
             Err(err) => EndpointSecretCheck::InvalidUrl(err.to_string()),
         }
     }
 
     pub fn inspect_openai_tts_secret(&self) -> EndpointSecretCheck {
         match self.openai_tts_url() {
-            Ok(url) => inspect_endpoint_secret(
-                self.effective_tts_secret_name(),
-                &url,
-                Some(OPENAI_DEFAULT_ORIGIN),
-                true,
-            ),
+            Ok(url) => inspect_endpoint_secret(self.effective_tts_secret_name(), &url, true),
             Err(err) => EndpointSecretCheck::InvalidUrl(err.to_string()),
         }
     }
 
     pub fn inspect_deepl_secret(&self) -> EndpointSecretCheck {
         match self.deepl_endpoint_url() {
-            Ok((url, default_origin)) => {
-                inspect_endpoint_secret("deepl-api-key", &url, default_origin, false)
-            }
+            Ok(url) => inspect_endpoint_secret("deepl-api-key", &url, false),
             Err(err) => EndpointSecretCheck::InvalidUrl(err.to_string()),
         }
     }
 
     pub fn inspect_microsoft_azure_secret(&self) -> EndpointSecretCheck {
-        let (base, default_origin) = self.microsoft_azure_base_url();
-        inspect_endpoint_secret("microsoft-api-key", &base, default_origin, false)
+        let base = self.microsoft_azure_base_url();
+        inspect_endpoint_secret("microsoft-api-key", &base, false)
     }
 
     pub fn binding_targets(&self) -> Vec<EndpointBindingTarget> {
@@ -833,7 +807,6 @@ impl TranslationConfig {
             url: self
                 .openai_chat_url()
                 .unwrap_or_else(|_| self.openai_base_url.clone()),
-            default_official_origin: Some(OPENAI_DEFAULT_ORIGIN),
             allow_keyless_loopback: true,
         });
         out.push(EndpointBindingTarget {
@@ -844,29 +817,26 @@ impl TranslationConfig {
             url: self
                 .openai_tts_url()
                 .unwrap_or_else(|_| self.effective_openai_tts_base_url().to_owned()),
-            default_official_origin: Some(OPENAI_DEFAULT_ORIGIN),
             allow_keyless_loopback: true,
         });
-        let (deepl_url, deepl_default) = self
+        let deepl_url = self
             .deepl_endpoint_url()
-            .unwrap_or_else(|_| (self.deepl_custom_url.clone(), None));
+            .unwrap_or_else(|_| self.deepl_custom_url.clone());
         out.push(EndpointBindingTarget {
             id: "deepl",
             secret_name: "deepl-api-key",
             label_en: "DeepL",
             label_zh: "DeepL 翻译",
             url: deepl_url,
-            default_official_origin: deepl_default,
             allow_keyless_loopback: false,
         });
-        let (ms_url, ms_default) = self.microsoft_azure_base_url();
+        let ms_url = self.microsoft_azure_base_url();
         out.push(EndpointBindingTarget {
             id: "microsoft",
             secret_name: "microsoft-api-key",
             label_en: "Microsoft Azure Translator",
             label_zh: "微软 Azure 翻译",
             url: ms_url,
-            default_official_origin: ms_default,
             allow_keyless_loopback: false,
         });
         out
@@ -1334,7 +1304,6 @@ pub fn set_bound_secret_origin(secret_name: &str, origin: &str) -> Result<String
 pub fn inspect_endpoint_secret(
     secret_name: &'static str,
     url: &str,
-    default_official_origin: Option<&'static str>,
     allow_keyless_loopback: bool,
 ) -> EndpointSecretCheck {
     let parsed = match parse_exact_origin(url) {
@@ -1367,20 +1336,11 @@ pub fn inspect_endpoint_secret(
         };
     }
 
-    let bound = bound_secret_origin(secret_name);
-    match bound {
-        Some(ref bound_origin) if bound_origin == &parsed.origin => {
+    match bound_secret_origin(secret_name) {
+        Some(bound_origin) if bound_origin == parsed.origin => {
             EndpointSecretCheck::ReadyWithSecret {
                 secret_name,
                 origin: parsed.origin,
-                needs_persist_default: false,
-            }
-        }
-        None if default_official_origin == Some(parsed.origin.as_str()) => {
-            EndpointSecretCheck::ReadyWithSecret {
-                secret_name,
-                origin: parsed.origin,
-                needs_persist_default: true,
             }
         }
         _ if allow_keyless_loopback && parsed.is_loopback => {
@@ -1399,28 +1359,16 @@ pub fn inspect_endpoint_secret(
 pub fn resolve_endpoint_secret(
     secret_name: &'static str,
     url: &str,
-    default_official_origin: Option<&'static str>,
     allow_keyless_loopback: bool,
 ) -> Result<EndpointAuth, Error> {
-    match inspect_endpoint_secret(
-        secret_name,
-        url,
-        default_official_origin,
-        allow_keyless_loopback,
-    ) {
+    match inspect_endpoint_secret(secret_name, url, allow_keyless_loopback) {
         EndpointSecretCheck::ReadyWithSecret {
             secret_name,
             origin,
-            needs_persist_default,
-        } => {
-            if needs_persist_default {
-                set_bound_secret_origin(secret_name, &origin)?;
-            }
-            Ok(EndpointAuth::AttachSecret {
-                secret_name,
-                origin,
-            })
-        }
+        } => Ok(EndpointAuth::AttachSecret {
+            secret_name,
+            origin,
+        }),
         EndpointSecretCheck::ReadyKeylessLoopback { origin } => {
             Ok(EndpointAuth::KeylessLoopback { origin })
         }
@@ -1447,7 +1395,7 @@ pub fn resolve_endpoint_secret(
                 )))
             } else {
                 Err(Error::Invalid(format!(
-                    "Secret `{secret_name}` is not bound to custom endpoint `{target_origin}`. Run `Translation: Bind API Key to Current Endpoint` to confirm `{secret_name}` belongs to `{target_origin}`."
+                    "Secret `{secret_name}` is not bound to endpoint `{target_origin}`. Run `Translation: Bind API Key to Current Endpoint` to explicitly confirm `{secret_name}` belongs to `{target_origin}`."
                 )))
             }
         }
@@ -1497,8 +1445,13 @@ mod tests {
         assert!(snap.engines.iter().find(|e| e.id == "baidu").unwrap().configured);
         assert!(snap.engines.iter().find(|e| e.id == "alibaba").unwrap().configured);
         assert!(snap.tts_secrets_status.azure_speech_ready);
-        assert!(snap.tts_secrets_status.openai_tts_ready);
+        // Unbound legacy openai-tts-api-key must NOT be reported ready even at the official default origin.
+        assert!(!snap.tts_secrets_status.openai_tts_ready);
         assert!(snap.tts_secrets_status.has_separate_openai_tts_key);
+
+        set_bound_secret_origin("openai-tts-api-key", OPENAI_DEFAULT_ORIGIN).unwrap();
+        let snap_bound = cfg.snapshot();
+        assert!(snap_bound.tts_secrets_status.openai_tts_ready);
     }
 
     #[test]

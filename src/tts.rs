@@ -1,5 +1,5 @@
 use crate::config::{
-    EndpointAuth, OPENAI_DEFAULT_ORIGIN, TranslationConfig, TtsEngineId, resolve_endpoint_secret,
+    EndpointAuth, TranslationConfig, TtsEngineId, resolve_endpoint_secret,
 };
 use crate::engines::{percent_encode_rfc3986, unix_millis_now, unix_secs_now};
 use crate::languages::detect_script_language;
@@ -516,7 +516,7 @@ fn fetch_google_tts(text: &str, lang: &str, rate: f64) -> Result<TtsAudio, Error
 fn fetch_openai_tts(text: &str, cfg: &TranslationConfig) -> Result<TtsAudio, Error> {
     let url = cfg.openai_tts_url()?;
     let secret_name = cfg.effective_tts_secret_name();
-    let auth = resolve_endpoint_secret(secret_name, &url, Some(OPENAI_DEFAULT_ORIGIN), true)?;
+    let auth = resolve_endpoint_secret(secret_name, &url, true)?;
     let mut payload = json!({
         "model": cfg.openai_tts_model,
         "voice": cfg.openai_tts_voice,
@@ -595,6 +595,7 @@ mod tests {
         ]);
         host.set_secret("openai-api-key", "sk-main");
         host.set_secret("openai-tts-api-key", "sk-tts-only");
+        crate::config::set_bound_secret_origin("openai-tts-api-key", crate::config::OPENAI_DEFAULT_ORIGIN).unwrap();
         host.set_secret("azure-speech-api-key", "az-speech-key");
         host.set_setting("openaiTtsInstructions", "\"Speak clearly\"");
 
@@ -686,7 +687,13 @@ mod tests {
         host.set_secret("openai-api-key", "sk-openai-main");
         host.on_fetch(|_| Ok(HttpResponse { status: 200, headers: vec![], body: b"MP3".to_vec() }));
 
-        // Default https://api.openai.com works and binds `openai-api-key`.
+        // Unbound legacy `openai-api-key` MUST be refused even at default https://api.openai.com.
+        assert!(synthesize("hello", Some("en"), None, &TranslationConfig::load()).is_err());
+        assert_eq!(host.requests().len(), 0);
+        assert!(crate::config::bound_secret_origin("openai-api-key").is_none());
+
+        // Explicitly bind `openai-api-key` to https://api.openai.com and verify TTS works.
+        crate::config::set_bound_secret_origin("openai-api-key", crate::config::OPENAI_DEFAULT_ORIGIN).unwrap();
         synthesize("hello", Some("en"), None, &TranslationConfig::load()).unwrap();
         assert_eq!(host.requests().len(), 1);
         assert!(

@@ -1,3 +1,10 @@
+## 0.5.3（适配 OpenIDEA API 1.26）
+
+- **对所有未绑定密钥强制显式确认来源（含官方默认端点）**：
+  - 移除 `inspect_endpoint_secret` / `resolve_endpoint_secret` 中对官方默认来源的自动绑定分支：从旧版本升级后已存在但尚未绑定来源的密钥（`openai-api-key`、`openai-tts-api-key`、`deepl-api-key`、`microsoft-api-key`），即使目标为官方默认端点（如 `https://api.openai.com`、DeepL 或 Azure）也不会被静默绑定或发送，必须经用户通过 **「翻译：将 API 密钥绑定到当前端点」**（`bind-endpoint-key`，`host::confirm`）显式确认后方可发送。
+  - 所有交互式翻译/朗读命令遇到未绑定或来源不匹配的密钥时，均弹出包含 **绑定密钥...** 快捷按钮的提醒通知。
+  - 保留本机回环端点（`http://localhost`、`http://127.0.0.1`、`http://[::1]` 及未绑定 HTTPS 回环）免密钥可用且绝不附带密钥。
+
 ## 0.5.2（适配 OpenIDEA API 1.26）
 
 - **API 密钥来源绑定与 HTTPS 强制安全加固**：

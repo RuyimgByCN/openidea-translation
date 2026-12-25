@@ -116,7 +116,7 @@
   "Protect inline tags in comments & docs": "保护注释与文档中的行内标签",
   "Preserve Javadoc/KDoc/JSDoc/HTML/Markdown inline tags ({@link ...}, {@code ...}, <code>...</code>, `...`, URLs) verbatim during translation.": "翻译时保护 {@link ...}、{@code ...}、@param、<code>...</code>、`...` 和 URL 等行内标签不被篡改。",
   "OpenAI / Compatible base URL": "OpenAI / 兼容接口 Base URL",
-  "HTTPS API base URL ending before /chat/completions and /audio/speech (e.g. https://api.openai.com/v1 or https://api.deepseek.com/v1), or keyless loopback (http://localhost:11434/v1). Credentials require HTTPS and are bound to an exact origin; run 'Translation: Bind API Key to Current Endpoint' after switching providers.": "不包含 /chat/completions 或 /audio/speech 的 HTTPS 基础地址（如 https://api.openai.com/v1、https://api.deepseek.com/v1），或免密钥本机回环地址（http://localhost:11434/v1）。携带凭据的请求强制使用 HTTPS 并绑定到精确来源；切换服务商后请运行“翻译：将 API 密钥绑定到当前端点”。",
+  "HTTPS API base URL ending before /chat/completions and /audio/speech (e.g. https://api.openai.com/v1 or https://api.deepseek.com/v1), or keyless loopback (http://localhost:11434/v1). Credentials require HTTPS and explicit origin binding; run 'Translation: Bind API Key to Current Endpoint' before first use or after switching endpoints.": "不包含 /chat/completions 或 /audio/speech 的 HTTPS 基础地址（如 https://api.openai.com/v1、https://api.deepseek.com/v1），或免密钥本机回环地址（http://localhost:11434/v1）。携带凭据的请求强制使用 HTTPS 并显式绑定到精确来源；首次使用或切换端点后请运行“翻译：将 API 密钥绑定到当前端点”。",
   "OpenAI model": "OpenAI 模型",
   "Model identifier sent to the chat completions endpoint.": "发送给 Chat Completions 接口的模型名称。",
   "Temperature": "采样温度 (Temperature)",
