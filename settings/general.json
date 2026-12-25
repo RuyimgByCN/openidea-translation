@@ -175,6 +175,68 @@
       "default": "camelCase",
       "group": "Editor Integration"
     },
+    "popupPosition": {
+      "type": "string",
+      "title": "Translation popup position",
+      "description": "Where the floating translation popup appears. Automatic avoids the active selection; Near Selection chooses the closest anchor above or below the selected line; or pin to a fixed anchor.",
+      "enum": [
+        "auto",
+        "near-selection",
+        "center",
+        "top-center",
+        "bottom-center",
+        "top-left",
+        "top-right",
+        "middle-left",
+        "middle-right",
+        "bottom-left",
+        "bottom-right"
+      ],
+      "enumOptions": [
+        { "value": "auto", "label": "Automatic (Avoid Selection)" },
+        { "value": "near-selection", "label": "Near Selection (Above / Below)" },
+        { "value": "center", "label": "Center" },
+        { "value": "top-center", "label": "Top Center" },
+        { "value": "bottom-center", "label": "Bottom Center" },
+        { "value": "top-left", "label": "Top Left" },
+        { "value": "top-right", "label": "Top Right" },
+        { "value": "middle-left", "label": "Middle Left" },
+        { "value": "middle-right", "label": "Middle Right" },
+        { "value": "bottom-left", "label": "Bottom Left" },
+        { "value": "bottom-right", "label": "Bottom Right" }
+      ],
+      "default": "auto",
+      "group": "Translation Popup"
+    },
+    "popupWidth": {
+      "type": "integer",
+      "title": "Translation popup width (px)",
+      "description": "Width of the floating translation popup in pixels (240-800).",
+      "default": 460,
+      "minimum": 240,
+      "maximum": 800,
+      "step": 20,
+      "presentation": "slider",
+      "group": "Translation Popup"
+    },
+    "popupHeight": {
+      "type": "integer",
+      "title": "Translation popup height / max height (px)",
+      "description": "Maximum height when adaptive height is enabled, or fixed height when disabled (160-800 px). Longer translations scroll inside the popup.",
+      "default": 460,
+      "minimum": 160,
+      "maximum": 800,
+      "step": 20,
+      "presentation": "slider",
+      "group": "Translation Popup"
+    },
+    "popupAdaptiveHeight": {
+      "type": "boolean",
+      "title": "Adaptive translation popup height",
+      "description": "Automatically fit the popup height to the translation content up to the configured height, scrolling for longer translations.",
+      "default": true,
+      "group": "Translation Popup"
+    },
     "cacheEnabled": {
       "type": "boolean",
       "title": "Enable persistent translation cache",

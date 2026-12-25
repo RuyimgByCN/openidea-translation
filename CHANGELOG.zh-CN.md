@@ -1,3 +1,11 @@
+## 0.5.1（适配 OpenIDEA API 1.26）
+
+- 在 **设置 › 翻译 › 常规设置 › 浮动译文弹窗** 新增弹窗尺寸与位置配置项（#7）：
+  - `popupPosition`：支持默认 `auto`（自动避开选区）、`near-selection`（靠近选中行上方/下方）以及全部 9 个固定锚点（`center`、`top-center` 等）。
+  - `popupWidth`（240–800 px）与 `popupHeight`（160–800 px）。
+  - `popupAdaptiveHeight`：开启时按译文内容自适应高度并在超出最大高度时内部滚动，关闭时按固定高度显示并滚动。
+- 修改弹窗设置后可即时应用到已打开的译文弹窗，并在调整宽度重新换行后自动重测自适应高度。
+
 ## 0.5.0（适配 OpenIDEA API 1.26）
 
 - 升级适配 OpenIDEA API 1.26（`engines.openidea = "^1.26"`）。

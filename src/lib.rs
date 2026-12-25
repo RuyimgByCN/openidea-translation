@@ -466,6 +466,7 @@ impl TranslationPlugin {
                 "op": "popup-result",
                 "result": res,
                 "anchor": self.popup_anchor.unwrap_or("bottom-right"),
+                "popupConfig": cfg.popup_config_json(),
             })
             .to_string(),
         );
@@ -479,13 +480,24 @@ impl TranslationPlugin {
         let _ = host::set_context("popupVisible", visible);
     }
 
-    fn show_translation_popup(&mut self, res: &TranslationResult, anchor: &'static str) {
+    fn show_translation_popup(
+        &mut self,
+        res: &TranslationResult,
+        anchor: &'static str,
+        cfg: &TranslationConfig,
+    ) {
         self.popup_anchor = Some(anchor);
         self.set_popup_visible(true);
         let _ = host::reveal_view(VIEW_POPUP);
         let _ = host::post_view_message(
             VIEW_POPUP,
-            &json!({ "op": "popup-result", "result": res, "anchor": anchor }).to_string(),
+            &json!({
+                "op": "popup-result",
+                "result": res,
+                "anchor": anchor,
+                "popupConfig": cfg.popup_config_json(),
+            })
+            .to_string(),
         );
     }
 
@@ -660,10 +672,10 @@ impl TranslationPlugin {
             engine,
             cfg,
         )?;
-        let anchor = compute_popup_anchor(Some(&editor), Some(target.range));
+        let anchor = resolve_popup_anchor(&cfg.popup_position, Some(&editor), Some(target.range));
         self.popup_anchor = Some(anchor);
         self.post_result_to_view(&res, cfg);
-        self.show_translation_popup(&res, anchor);
+        self.show_translation_popup(&res, anchor, cfg);
         if cfg.tts_auto_play && target.query_text.chars().count() <= 80 {
             let _ = self.dispatch_tts(&target.query_text, Some(&res.source_lang), None, cfg);
         }
@@ -1078,10 +1090,10 @@ impl TranslationPlugin {
             });
         }
 
-        let anchor = compute_popup_anchor(editor_opt.as_ref(), Some(range));
+        let anchor = resolve_popup_anchor(&cfg.popup_position, editor_opt.as_ref(), Some(range));
         let _ = host::reveal_view(VIEW);
         self.post_result_to_view(&res, cfg);
-        self.show_translation_popup(&res, anchor);
+        self.show_translation_popup(&res, anchor, cfg);
         let _ = host::post_view_message(
             VIEW,
             &json!({
@@ -2383,6 +2395,25 @@ impl Plugin for TranslationPlugin {
                             self.maybe_bind_wotd_to_window(&cfg);
                         }
                         self.post_config_only(&cfg);
+                        if self.popup_visible {
+                            let updated_anchor = resolve_popup_anchor(
+                                &cfg.popup_position,
+                                None,
+                                None,
+                            );
+                            if cfg.popup_position != "auto" && cfg.popup_position != "near-selection" {
+                                self.popup_anchor = Some(updated_anchor);
+                            }
+                            let _ = host::post_view_message(
+                                VIEW_POPUP,
+                                &json!({
+                                    "op": "popup-config",
+                                    "anchor": self.popup_anchor.unwrap_or(updated_anchor),
+                                    "popupConfig": cfg.popup_config_json(),
+                                })
+                                .to_string(),
+                            );
+                        }
                     } else if kind == "content-tab-action"
                         && let Ok(act) = serde_json::from_str::<ContentTabAction>(data)
                     {
@@ -2589,13 +2620,25 @@ impl TranslationPlugin {
         match op {
             "ready" => {
                 if view == VIEW_POPUP {
+                    let fallback_anchor = resolve_popup_anchor(&cfg.popup_position, None, None);
                     if let Some(ref res) = self.last_result {
                         let _ = host::post_view_message(
                             VIEW_POPUP,
                             &json!({
                                 "op": "popup-result",
                                 "result": res,
-                                "anchor": self.popup_anchor.unwrap_or("bottom-right"),
+                                "anchor": self.popup_anchor.unwrap_or(fallback_anchor),
+                                "popupConfig": cfg.popup_config_json(),
+                            })
+                            .to_string(),
+                        );
+                    } else {
+                        let _ = host::post_view_message(
+                            VIEW_POPUP,
+                            &json!({
+                                "op": "popup-config",
+                                "anchor": self.popup_anchor.unwrap_or(fallback_anchor),
+                                "popupConfig": cfg.popup_config_json(),
                             })
                             .to_string(),
                         );
@@ -4085,9 +4128,10 @@ impl RunAnything for TranslationPlugin {
                     cfg.engine,
                     &cfg,
                 ) {
-                    self.popup_anchor = Some("bottom-right");
+                    let anchor = resolve_popup_anchor(&cfg.popup_position, None, None);
+                    self.popup_anchor = Some(anchor);
                     self.post_result_to_view(&res, &cfg);
-                    self.show_translation_popup(&res, "bottom-right");
+                    self.show_translation_popup(&res, anchor, &cfg);
                 }
                 true
             }
@@ -4133,9 +4177,66 @@ fn compute_popup_anchor_for_viewport(
     }
 }
 
-fn compute_popup_anchor(editor: Option<&TextEditor>, range: Option<Range>) -> &'static str {
+fn compute_near_selection_anchor_for_viewport(
+    visible_lines: Option<(u32, u32)>,
+    range: Option<Range>,
+) -> &'static str {
+    let (Some((first, last)), Some(range)) = (visible_lines, range) else {
+        return "center";
+    };
+    let sel_line = range.start.line + range.end.line.saturating_sub(range.start.line) / 2;
+    let sel_col = range.start.character;
+    let span = last.saturating_sub(first).max(1) as f32;
+    let v_pos = if sel_line <= first {
+        0.0
+    } else if sel_line >= last {
+        1.0
+    } else {
+        (sel_line - first) as f32 / span
+    };
+
+    // Place the overlay adjacent above or below the selected line (centered when possible
+    // rather than pushed to the outer window edge).
+    let far_right = sel_col >= 90;
+    if v_pos < 0.35 {
+        // Selection near top of viewport -> display directly below it in the middle band.
+        if far_right { "middle-right" } else { "center" }
+    } else if v_pos <= 0.65 {
+        // Selection near vertical middle -> display directly above it near top-center.
+        if far_right { "top-right" } else { "top-center" }
+    } else {
+        // Selection near bottom of viewport -> display directly above it in the middle band.
+        if far_right { "middle-right" } else { "center" }
+    }
+}
+
+fn resolve_popup_anchor_for_viewport(
+    position: &str,
+    visible_lines: Option<(u32, u32)>,
+    range: Option<Range>,
+) -> &'static str {
+    match position {
+        "top-left" => "top-left",
+        "top-center" => "top-center",
+        "top-right" => "top-right",
+        "middle-left" => "middle-left",
+        "center" => "center",
+        "middle-right" => "middle-right",
+        "bottom-left" => "bottom-left",
+        "bottom-center" => "bottom-center",
+        "bottom-right" => "bottom-right",
+        "near-selection" => compute_near_selection_anchor_for_viewport(visible_lines, range),
+        _ => compute_popup_anchor_for_viewport(visible_lines, range),
+    }
+}
+
+fn resolve_popup_anchor(
+    position: &str,
+    editor: Option<&TextEditor>,
+    range: Option<Range>,
+) -> &'static str {
     let visible_lines = editor.and_then(|ed| ed.visible_lines().ok().flatten());
-    compute_popup_anchor_for_viewport(visible_lines, range)
+    resolve_popup_anchor_for_viewport(position, visible_lines, range)
 }
 
 fn truncate_label(s: &str, max_chars: usize) -> String {
@@ -5305,6 +5406,100 @@ mod tests {
         assert!(host.view_messages().last().is_some_and(|(v, m)| {
             v == VIEW_POPUP && m.contains("popup-result") && m.contains("\"anchor\":\"top-right\"")
         }));
+    }
+
+    #[test]
+    fn popup_settings_customize_size_position_near_selection_and_adaptive_height() {
+        // Near-selection places popup above/below the selected line near center rather than far edge
+        assert_eq!(compute_near_selection_anchor_for_viewport(None, None), "center");
+        assert_eq!(
+            compute_near_selection_anchor_for_viewport(
+                Some((10, 50)),
+                Some(Range::new(Position::new(14, 12), Position::new(14, 24)))
+            ),
+            "center"
+        );
+        assert_eq!(
+            compute_near_selection_anchor_for_viewport(
+                Some((10, 50)),
+                Some(Range::new(Position::new(30, 12), Position::new(30, 24)))
+            ),
+            "top-center"
+        );
+        assert_eq!(
+            compute_near_selection_anchor_for_viewport(
+                Some((10, 50)),
+                Some(Range::new(Position::new(46, 12), Position::new(46, 24)))
+            ),
+            "center"
+        );
+        assert_eq!(
+            resolve_popup_anchor_for_viewport("top-center", Some((10, 50)), None),
+            "top-center"
+        );
+
+        let host = setup_host();
+        host.set_setting("popupPosition", "\"center\"");
+        host.set_setting("popupWidth", "640");
+        host.set_setting("popupHeight", "680");
+        host.set_setting("popupAdaptiveHeight", "false");
+        host.on_fetch(|_| {
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: ms_resp("这是一段很长的翻译结果，用于测试弹窗尺寸与滚动配置。"),
+            })
+        });
+        host.open_editor(
+            "/proj/src/app.ts",
+            "typescript",
+            "const greeting = 'hello world';\n",
+            &[(0, 18, 0, 29)],
+        );
+        host.set_visible_lines(0, 40);
+
+        let mut plugin = TranslationPlugin::default();
+        plugin.run_command("translate", &host.invocation(), None).unwrap();
+        assert_eq!(plugin.popup_anchor, Some("center"));
+        let popup_msg = host
+            .view_messages()
+            .into_iter()
+            .rev()
+            .find(|(v, m)| v == VIEW_POPUP && m.contains("popup-result"))
+            .map(|(_, m)| m)
+            .expect("popup-result message");
+        let val: Value = serde_json::from_str(&popup_msg).unwrap();
+        assert_eq!(val["anchor"], "center");
+        assert_eq!(val["popupConfig"]["width"], 640);
+        assert_eq!(val["popupConfig"]["height"], 680);
+        assert_eq!(val["popupConfig"]["adaptiveHeight"], false);
+        assert_eq!(val["popupConfig"]["position"], "center");
+
+        // Live settings change pushes updated popupConfig to an open popup
+        host.set_setting("popupPosition", "\"top-center\"");
+        host.set_setting("popupWidth", "9999"); // clamped to 800
+        host.set_setting("popupHeight", "50"); // clamped to 160
+        host.set_setting("popupAdaptiveHeight", "true");
+        plugin.handle_events(
+            &[Event::Other {
+                kind: "settings-changed".into(),
+                data: "[\"popupPosition\",\"popupWidth\",\"popupHeight\",\"popupAdaptiveHeight\"]"
+                    .into(),
+            }],
+            &host.invocation(),
+        );
+        let cfg_msg = host
+            .view_messages()
+            .into_iter()
+            .rev()
+            .find(|(v, m)| v == VIEW_POPUP && m.contains("popup-config"))
+            .map(|(_, m)| m)
+            .expect("popup-config message");
+        let cfg_val: Value = serde_json::from_str(&cfg_msg).unwrap();
+        assert_eq!(cfg_val["anchor"], "top-center");
+        assert_eq!(cfg_val["popupConfig"]["width"], 800);
+        assert_eq!(cfg_val["popupConfig"]["height"], 160);
+        assert_eq!(cfg_val["popupConfig"]["adaptiveHeight"], true);
     }
 
     #[test]

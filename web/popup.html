@@ -5,25 +5,41 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Translation Popup</title>
     <style>
-      :root { color-scheme: light dark; }
+      :root {
+        color-scheme: light dark;
+        --popup-max-h: 460px;
+        --popup-tgt-max-h: 340px;
+      }
       html, body {
         margin: 0;
         padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
         background: transparent;
         font-family: var(--openidea-font-sans, -apple-system, BlinkMacSystemFont, sans-serif);
         font-size: 13px;
         color: var(--openidea-fg, #d4d4d4);
       }
       .card {
+        display: flex;
+        flex-direction: column;
+        width: 100%;
+        max-height: var(--popup-max-h);
         padding: 10px 12px;
         background: var(--openidea-bg-elevated, #1e1e1e);
         border: 1px solid var(--openidea-border, #3c3c3c);
         border-radius: 8px;
         box-sizing: border-box;
+        overflow: hidden;
       }
-      .hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
-      .meta { font-size: 11px; opacity: 0.72; }
-      .acts { display: flex; gap: 4px; }
+      .card.fixed {
+        height: 100%;
+        max-height: 100%;
+      }
+      .hdr { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+      .meta { font-size: 11px; opacity: 0.72; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .acts { flex: 0 0 auto; display: flex; gap: 4px; }
       button {
         border: 1px solid var(--openidea-border, #3c3c3c);
         background: transparent;
@@ -34,8 +50,23 @@
         cursor: pointer;
       }
       button:hover { background: var(--openidea-hover-bg, rgba(128,128,128,0.18)); }
-      .src { font-size: 12px; opacity: 0.8; margin-bottom: 6px; white-space: pre-wrap; max-height: 64px; overflow: hidden; text-overflow: ellipsis; }
-      .tgt { font-size: 14px; font-weight: 500; line-height: 1.45; white-space: pre-wrap; max-height: 320px; overflow-y: auto; }
+      .src { flex: 0 0 auto; font-size: 12px; opacity: 0.8; margin-bottom: 6px; white-space: pre-wrap; max-height: 64px; overflow-y: auto; }
+      .src:empty { display: none; margin-bottom: 0; }
+      .tgt {
+        flex: 0 1 auto;
+        min-height: 0;
+        font-size: 14px;
+        font-weight: 500;
+        line-height: 1.45;
+        white-space: pre-wrap;
+        word-break: break-word;
+        max-height: var(--popup-tgt-max-h);
+        overflow-y: auto;
+      }
+      .card.fixed .tgt {
+        flex: 1 1 auto;
+        max-height: none;
+      }
     </style>
   </head>
   <body>

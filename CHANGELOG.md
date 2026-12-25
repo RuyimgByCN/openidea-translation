@@ -1,3 +1,11 @@
+## 0.5.1 (OpenIDEA API 1.26)
+
+- Added customizable **Translation Popup** settings under *Settings › Translation › General* (#7):
+  - `popupPosition`: `auto` (default), `near-selection` (closest anchor above/below the selected line), and all 9 workbench anchors (`center`, `top-center`, `bottom-center`, etc.).
+  - `popupWidth` (240–800 px) and `popupHeight` (160–800 px).
+  - `popupAdaptiveHeight`: automatically fits popup height to content up to `popupHeight` with vertical scrolling for longer translations, or uses a fixed height when disabled.
+- Live-updates open translation popups when popup settings change, and re-measures adaptive height after width changes.
+
 ## 0.5.0 (OpenIDEA API 1.26)
 
 - Upgraded to OpenIDEA API 1.26 (`engines.openidea = "^1.26"`).

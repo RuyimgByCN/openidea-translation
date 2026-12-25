@@ -155,6 +155,10 @@ pub struct TranslationConfig {
     pub show_doc_annotations: bool,
     pub inline_annotation_color: String,
     pub preferred_naming_style: String,
+    pub popup_position: String,
+    pub popup_width: u32,
+    pub popup_height: u32,
+    pub popup_adaptive_height: bool,
     pub cache_enabled: bool,
     pub cache_ttl_hours: u64,
     pub max_history_items: usize,
@@ -254,6 +258,10 @@ pub struct ConfigSnapshot {
     pub show_hover_translation: bool,
     pub show_doc_annotations: bool,
     pub preferred_naming_style: String,
+    pub popup_position: String,
+    pub popup_width: u32,
+    pub popup_height: u32,
+    pub popup_adaptive_height: bool,
     pub cache_enabled: bool,
     pub cache_ttl_hours: u64,
     pub max_history_items: usize,
@@ -386,6 +394,30 @@ impl TranslationConfig {
             ],
             "camelCase",
         );
+        let popup_position = setting_enum(
+            "popupPosition",
+            &[
+                "auto",
+                "near-selection",
+                "center",
+                "top-center",
+                "bottom-center",
+                "top-left",
+                "top-right",
+                "middle-left",
+                "middle-right",
+                "bottom-left",
+                "bottom-right",
+            ],
+            "auto",
+        );
+        let popup_width = host::setting_number("popupWidth")
+            .filter(|v| v.is_finite())
+            .map_or(460, |n| (n.round() as i64).clamp(240, 800) as u32);
+        let popup_height = host::setting_number("popupHeight")
+            .filter(|v| v.is_finite())
+            .map_or(460, |n| (n.round() as i64).clamp(160, 800) as u32);
+        let popup_adaptive_height = host::setting_bool("popupAdaptiveHeight").unwrap_or(true);
         let cache_enabled = host::setting_bool("cacheEnabled").unwrap_or(true);
         let cache_ttl_hours = host::setting_number("cacheTtlHours")
             .filter(|v| v.is_finite())
@@ -534,6 +566,10 @@ impl TranslationConfig {
             show_doc_annotations,
             inline_annotation_color,
             preferred_naming_style,
+            popup_position,
+            popup_width,
+            popup_height,
+            popup_adaptive_height,
             cache_enabled,
             cache_ttl_hours,
             max_history_items,
@@ -588,6 +624,15 @@ impl TranslationConfig {
 
     pub fn is_zh(&self) -> bool {
         is_zh_locale(&self.effective_locale)
+    }
+
+    pub fn popup_config_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "position": self.popup_position,
+            "width": self.popup_width,
+            "height": self.popup_height,
+            "adaptiveHeight": self.popup_adaptive_height,
+        })
     }
 
     pub fn effective_openai_tts_base_url(&self) -> &str {
@@ -723,6 +768,10 @@ impl TranslationConfig {
             show_hover_translation: self.show_hover_translation,
             show_doc_annotations: self.show_doc_annotations,
             preferred_naming_style: self.preferred_naming_style.clone(),
+            popup_position: self.popup_position.clone(),
+            popup_width: self.popup_width,
+            popup_height: self.popup_height,
+            popup_adaptive_height: self.popup_adaptive_height,
             cache_enabled: self.cache_enabled,
             cache_ttl_hours: self.cache_ttl_hours,
             max_history_items: self.max_history_items,
