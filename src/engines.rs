@@ -880,19 +880,38 @@ pub fn parse_openai_sse_delta(data: &str) -> Option<String> {
     }
 }
 
+fn build_openai_chat_payload(
+    model: &str,
+    messages: &[Value],
+    temperature: Option<f64>,
+    reasoning_effort: Option<&str>,
+    stream: bool,
+) -> Value {
+    let mut payload = json!({
+        "model": model,
+        "messages": messages,
+    });
+    if let Some(temp) = temperature {
+        payload["temperature"] = json!(temp);
+    }
+    if let Some(effort) = reasoning_effort.map(str::trim).filter(|s| !s.is_empty()) {
+        payload["reasoning_effort"] = json!(effort);
+    }
+    if stream {
+        payload["stream"] = json!(true);
+    }
+    payload
+}
+
 fn try_openai_stream(
     url: &str,
     auth: &EndpointAuth,
     model: &str,
-    temperature: f64,
+    temperature: Option<f64>,
+    reasoning_effort: Option<&str>,
     messages: &[Value],
 ) -> Result<Option<String>, Error> {
-    let payload = json!({
-        "model": model,
-        "temperature": temperature,
-        "messages": messages,
-        "stream": true
-    });
+    let payload = build_openai_chat_payload(model, messages, temperature, reasoning_effort, true);
     let mut req = HttpRequest::post(url, payload.to_string())
         .header("Content-Type", "application/json")
         .header("Accept", "text/event-stream");
@@ -1000,12 +1019,16 @@ fn translate_openai(
         )
     };
 
+    let temperature = cfg.effective_openai_temperature();
+    let reasoning_effort = cfg.openai_reasoning_effort.as_deref();
+
     if allow_stream && !is_short_phrase
         && let Some(streamed) = try_openai_stream(
             &url,
             &auth,
             &cfg.openai_model,
-            cfg.openai_temperature,
+            temperature,
+            reasoning_effort,
             &messages,
         )?
     {
@@ -1017,11 +1040,8 @@ fn translate_openai(
         });
     }
 
-    let payload = json!({
-        "model": cfg.openai_model,
-        "temperature": cfg.openai_temperature,
-        "messages": messages
-    });
+    let payload =
+        build_openai_chat_payload(&cfg.openai_model, &messages, temperature, reasoning_effort, false);
 
     let mut req = HttpRequest::post(&url, payload.to_string())
         .header("Content-Type", "application/json");
@@ -2160,5 +2180,84 @@ mod tests {
             assert_eq!(r.translation, "你好");
             assert_eq!(r.source_lang, "en");
         }
+    }
+
+    #[test]
+    fn openai_optional_temperature_and_reasoning_effort_matrix() {
+        let msgs = vec![json!({ "role": "user", "content": "Translate" })];
+
+        // 1. Both omitted
+        let p1 = build_openai_chat_payload("gpt-6-luna", &msgs, None, None, false);
+        assert!(p1.get("temperature").is_none());
+        assert!(p1.get("reasoning_effort").is_none());
+        assert!(p1.get("stream").is_none());
+
+        // 2. Explicit 0.0 temperature, reasoning_effort omitted
+        let p2 = build_openai_chat_payload("gpt-6-luna", &msgs, Some(0.0), None, false);
+        assert_eq!(p2["temperature"], json!(0.0));
+        assert!(p2.get("reasoning_effort").is_none());
+
+        // 3. Explicit temperature + reasoning_effort = "none" with streaming enabled
+        let p3 = build_openai_chat_payload("gpt-6-luna", &msgs, Some(0.1), Some("none"), true);
+        assert_eq!(p3["temperature"], json!(0.1));
+        assert_eq!(p3["reasoning_effort"], json!("none"));
+        assert_eq!(p3["stream"], json!(true));
+
+        // 4. Temperature omitted + reasoning_effort = "medium"
+        let p4 = build_openai_chat_payload("gpt-6-luna", &msgs, None, Some("medium"), false);
+        assert!(p4.get("temperature").is_none());
+        assert_eq!(p4["reasoning_effort"], json!("medium"));
+
+        // End-to-end config + HTTP payload verification across all 4 combinations + custom value
+        let host = MockHost::install().with_capabilities(&[
+            "storage",
+            "net:localhost",
+        ]);
+        host.set_setting("openaiBaseUrl", "\"http://localhost:11434/v1\"");
+        host.set_setting("openaiModel", "\"gpt-6-luna\"");
+        host.on_fetch(|_| {
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: r#"{"choices":[{"message":{"content":"你好"}}]}"#.as_bytes().to_vec(),
+            })
+        });
+
+        // Case A: temperature disabled, reasoning_effort default
+        host.set_setting("openaiSendTemperature", "false");
+        host.set_setting("openaiReasoningEffort", "\"\"");
+        let cfg = TranslationConfig::load();
+        let _ = translate_with_engine(EngineId::Openai, "hello", "hello", "en", "zh-CN", &cfg).unwrap();
+        let last_body: Value = serde_json::from_slice(host.requests().last().unwrap().body.as_ref().unwrap()).unwrap();
+        assert!(last_body.get("temperature").is_none());
+        assert!(last_body.get("reasoning_effort").is_none());
+
+        // Case B: temperature 0.0 enabled, reasoning_effort omitted
+        host.set_setting("openaiSendTemperature", "true");
+        host.set_setting("openaiTemperature", "0.0");
+        let cfg = TranslationConfig::load();
+        let _ = translate_with_engine(EngineId::Openai, "hello", "hello", "en", "zh-CN", &cfg).unwrap();
+        let last_body: Value = serde_json::from_slice(host.requests().last().unwrap().body.as_ref().unwrap()).unwrap();
+        assert_eq!(last_body["temperature"], json!(0.0));
+        assert!(last_body.get("reasoning_effort").is_none());
+
+        // Case C: temperature 0.1 + reasoning_effort = "none"
+        host.set_setting("openaiTemperature", "0.1");
+        host.set_setting("openaiReasoningEffort", "\"none\"");
+        let cfg = TranslationConfig::load();
+        let _ = translate_with_engine(EngineId::Openai, "hello", "hello", "en", "zh-CN", &cfg).unwrap();
+        let last_body: Value = serde_json::from_slice(host.requests().last().unwrap().body.as_ref().unwrap()).unwrap();
+        assert_eq!(last_body["temperature"], json!(0.1));
+        assert_eq!(last_body["reasoning_effort"], json!("none"));
+
+        // Case D: temperature disabled + custom reasoning_effort
+        host.set_setting("openaiSendTemperature", "false");
+        host.set_setting("openaiReasoningEffort", "\"custom\"");
+        host.set_setting("openaiReasoningEffortCustom", "\"xhigh\"");
+        let cfg = TranslationConfig::load();
+        let _ = translate_with_engine(EngineId::Openai, "hello", "hello", "en", "zh-CN", &cfg).unwrap();
+        let last_body: Value = serde_json::from_slice(host.requests().last().unwrap().body.as_ref().unwrap()).unwrap();
+        assert!(last_body.get("temperature").is_none());
+        assert_eq!(last_body["reasoning_effort"], json!("xhigh"));
     }
 }

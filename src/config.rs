@@ -247,7 +247,9 @@ pub struct TranslationConfig {
 
     pub openai_base_url: String,
     pub openai_model: String,
+    pub openai_send_temperature: bool,
     pub openai_temperature: f64,
+    pub openai_reasoning_effort: Option<String>,
     pub openai_structured_dict: bool,
     pub openai_system_prompt: String,
     pub openai_translate_prompt: String,
@@ -521,9 +523,25 @@ impl TranslationConfig {
         let openai_base_url =
             setting_string_nonempty("openaiBaseUrl", "https://api.openai.com/v1");
         let openai_model = setting_string_nonempty("openaiModel", "gpt-4o-mini");
+        let openai_send_temperature = host::setting_bool("openaiSendTemperature").unwrap_or(true);
         let openai_temperature = host::setting_number("openaiTemperature")
             .filter(|v| v.is_finite())
             .map_or(0.2, |v| v.clamp(0.0, 2.0));
+        let openai_reasoning_effort = {
+            let raw = host::setting_string("openaiReasoningEffort")
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            if raw.is_empty() || raw.eq_ignore_ascii_case("default") {
+                None
+            } else if raw.eq_ignore_ascii_case("custom") {
+                host::setting_string("openaiReasoningEffortCustom")
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            } else {
+                Some(raw)
+            }
+        };
         let openai_structured_dict = host::setting_bool("openaiStructuredDict").unwrap_or(true);
         let openai_system_prompt = host::setting_string("openaiSystemPrompt").unwrap_or_default();
         let openai_translate_prompt =
@@ -656,7 +674,9 @@ impl TranslationConfig {
             hover_comment_translation,
             openai_base_url,
             openai_model,
+            openai_send_temperature,
             openai_temperature,
+            openai_reasoning_effort,
             openai_structured_dict,
             openai_system_prompt,
             openai_translate_prompt,
@@ -703,6 +723,14 @@ impl TranslationConfig {
             "height": self.popup_height,
             "adaptiveHeight": self.popup_adaptive_height,
         })
+    }
+
+    pub fn effective_openai_temperature(&self) -> Option<f64> {
+        if self.openai_send_temperature {
+            Some(self.openai_temperature)
+        } else {
+            None
+        }
     }
 
     pub fn effective_openai_tts_base_url(&self) -> &str {

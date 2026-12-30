@@ -1,3 +1,10 @@
+## 0.5.4 (OpenIDEA API 1.26)
+
+- **Optional `temperature` and `reasoning_effort` for OpenAI-compatible engines (#8)**:
+  - Added `openaiSendTemperature` (boolean, default `true`) to toggle whether `temperature` is sent in Chat Completions payloads, enabling compatibility with reasoning models (e.g. `gpt-6-luna`) that reject sampling parameters while still allowing an explicit `0.0` temperature when enabled.
+  - Added optional `openaiReasoningEffort` (`Default (Omit)`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or `custom` with `openaiReasoningEffortCustom`), defaulting to omitted.
+  - Unified OpenAI Chat Completions payload construction so both settings apply consistently to streaming, non-streaming, structured dictionary, document translation, and connection tests.
+
 ## 0.5.3 (OpenIDEA API 1.26)
 
 - **Strict explicit origin binding for all unbound keys (including official default endpoints)**:

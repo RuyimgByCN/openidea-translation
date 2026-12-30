@@ -1,3 +1,10 @@
+## 0.5.4（适配 OpenIDEA API 1.26）
+
+- **OpenAI / 兼容引擎支持可选 `temperature` 与 `reasoning_effort` 参数（#8）**：
+  - 新增 `openaiSendTemperature` 开关（默认开启以保持向后兼容）：开启时发送设定的 `temperature`（支持显式 `0.0`），关闭时完全省略该字段，以兼容拒绝采样参数的推理模型（如 `gpt-6-luna`）。
+  - 新增可选 `openaiReasoningEffort` 配置（支持「默认（省略）」、`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` 及「自定义」`openaiReasoningEffortCustom`），默认不发送该参数。
+  - 统一 OpenAI Chat Completions 请求体构建，流式翻译、非流式翻译、结构化词典、文档翻译与连接测试保持一致行为。
+
 ## 0.5.3（适配 OpenIDEA API 1.26）
 
 - **对所有未绑定密钥强制显式确认来源（含官方默认端点）**：
