@@ -3,7 +3,7 @@
     "openaiBaseUrl": {
       "type": "string",
       "title": "OpenAI / Compatible base URL",
-      "description": "HTTPS API base URL ending before /chat/completions and /audio/speech (e.g. https://api.openai.com/v1 or https://api.deepseek.com/v1), or keyless loopback (http://localhost:11434/v1). Credentials require HTTPS and explicit origin binding; run 'Translation: Bind API Key to Current Endpoint' before first use or after switching endpoints.",
+      "description": "HTTPS API base URL ending before /chat/completions and /audio/speech (e.g. https://api.openai.com/v1 or https://api.deepseek.com/v1), or keyless loopback (http://localhost:11434/v1). Each HTTPS origin uses its own isolated keychain slot; run 'Translation: Configure API Key for Current Endpoint' before first use or after switching origins.",
       "default": "https://api.openai.com/v1",
       "group": "OpenAI / Compatible LLM"
     },
@@ -94,7 +94,7 @@
     "deeplTier": {
       "type": "string",
       "title": "DeepL API tier",
-      "description": "DeepL endpoint tier. Store your DeepL Auth Key in Settings -> Plugins -> Secrets (deepl-api-key).",
+      "description": "DeepL endpoint tier. Run 'Translation: Configure API Key for Current Endpoint' to store a per-origin DeepL Auth Key in the OS keychain.",
       "enum": ["free", "pro", "custom"],
       "enumOptions": [
         { "value": "free", "label": "API Free" },
@@ -108,7 +108,7 @@
     "deeplCustomUrl": {
       "type": "string",
       "title": "DeepL custom endpoint URL",
-      "description": "Full HTTPS /v2/translate URL used only when DeepL API tier is set to custom. Run 'Translation: Bind API Key to Current Endpoint' after setting or changing a custom origin.",
+      "description": "Full HTTPS /v2/translate URL used only when DeepL API tier is set to custom. Run 'Translation: Configure API Key for Current Endpoint' to store a dedicated key for this origin.",
       "default": "",
       "when": { "key": "deeplTier", "equals": "custom" },
       "group": "DeepL"
@@ -124,7 +124,7 @@
     "microsoftMode": {
       "type": "string",
       "title": "Microsoft Translator mode",
-      "description": "edge-free uses Microsoft Edge's tokenless translation endpoint (no key required); azure uses your official Azure Cognitive Services secret (microsoft-api-key).",
+      "description": "edge-free uses Microsoft Edge's tokenless translation endpoint (no key required); azure uses a per-origin Azure Cognitive Services key configured via 'Translation: Configure API Key for Current Endpoint'.",
       "enum": ["edge-free", "azure"],
       "enumOptions": [
         { "value": "edge-free", "label": "Edge (Tokenless)" },
@@ -145,7 +145,7 @@
     "microsoftCustomEndpoint": {
       "type": "string",
       "title": "Microsoft custom endpoint",
-      "description": "Optional custom HTTPS base URL for Azure Translator. Run 'Translation: Bind API Key to Current Endpoint' after setting or changing a custom origin.",
+      "description": "Optional custom HTTPS base URL for Azure Translator. Run 'Translation: Configure API Key for Current Endpoint' to store a dedicated key for this origin.",
       "default": "",
       "group": "Microsoft Translator"
     },

@@ -1,14 +1,14 @@
 # Translation for OpenIDEA
 
-An OpenIDEA plugin bringing [YiiGuxing/TranslationPlugin](https://github.com/YiiGuxing/TranslationPlugin) full feature parity — multi-engine translation, identifier splitting, multi-cursor Translate & Replace, instant Hover dictionary, inline comment translation, full document & `.ipynb` Jupyter Notebook translation, Word Book with flashcards & 7 export formats, Word of the Day, and 6-backend Text-to-Speech (TTS) — into OpenIDEA (plugin API `^1.24`, OpenIDEA `v0.1.61+`).
+An OpenIDEA plugin bringing [YiiGuxing/TranslationPlugin](https://github.com/YiiGuxing/TranslationPlugin) full feature parity — multi-engine translation, identifier splitting, multi-cursor Translate & Replace, instant Hover dictionary, inline comment translation, full document & `.ipynb` Jupyter Notebook translation, Word Book with flashcards & 7 export formats, Word of the Day, and 6-backend Text-to-Speech (TTS) — into OpenIDEA (plugin API `^1.26`, OpenIDEA `v0.1.64+`).
 
 ## Features
 
 - **7 Translation Engines + Multi-Engine Comparison**
   - **Google Translate**: Free dictionary mode (`translate.googleapis.com`, zero key) with phonetics, parts of speech, synonyms, examples, alternate translations (`&dt=at`), and **"Did you mean...?" spell check** (`googleUseSpellCheck`); plus official Google Cloud Translation v2 (`google-api-key` secret).
-  - **Microsoft Translator**: Edge free token mode (zero key) with dictionary lookup, or official Azure Cognitive Services Translator (`microsoft-api-key` secret + region).
-  - **OpenAI / Compatible LLM**: Works with OpenAI (`api.openai.com`), DeepSeek, OpenRouter, Ollama (`http://localhost:11434/v1`), or any OpenAI-compatible `/v1/chat/completions` endpoint; supports structured JSON dictionary mode and **Velocity-style custom prompt templates** (`[SYSTEM]`, `[USER]`, `#if($SOURCE_LANGUAGE)...#else...#end`, `${SOURCE_LANGUAGE}`, `${TARGET_LANGUAGE}`, `${TEXT}`, `${DS}`) separately for text (`openaiTranslatePrompt`) and documents (`openaiDocumentPrompt`).
-  - **DeepL**: Supports Free (`api-free.deepl.com`), Pro (`api.deepl.com`), and custom endpoints with formality control (`deepl-api-key` secret).
+  - **Microsoft Translator**: Edge free token mode (zero key) with dictionary lookup, or official Azure Cognitive Services Translator (per-origin `microsoft-key/*` secret group slot + region).
+  - **OpenAI / Compatible LLM**: Works with OpenAI (`api.openai.com`), DeepSeek, OpenRouter, Ollama (`http://localhost:11434/v1`), or any OpenAI-compatible `/v1/chat/completions` endpoint (per-origin `openai-key/*` secret group slot); supports structured JSON dictionary mode, optional `temperature` / `reasoning_effort`, and **Velocity-style custom prompt templates** (`[SYSTEM]`, `[USER]`, `#if($SOURCE_LANGUAGE)...#else...#end`, `${SOURCE_LANGUAGE}`, `${TARGET_LANGUAGE}`, `${TEXT}`, `${DS}`) separately for text (`openaiTranslatePrompt`) and documents (`openaiDocumentPrompt`).
+  - **DeepL**: Supports Free (`api-free.deepl.com`), Pro (`api.deepl.com`), and custom endpoints with formality control (per-origin `deepl-key/*` secret group slot).
   - **Youdao Translate (有道智云 v3)**: SHA-256 v3 signed requests with US/UK phonetics, explains, and web definitions.
   - **Baidu Translate (百度翻译)**: MD5 signed requests across all Baidu language pairs.
   - **Alibaba Cloud MT (阿里云机器翻译)**: `TranslateGeneral` with RFC 3986 HMAC-SHA1 RPC signatures, configurable region, and translation scenes.
@@ -36,7 +36,7 @@ An OpenIDEA plugin bringing [YiiGuxing/TranslationPlugin](https://github.com/Yii
   - Import & export across **7 formats**: `CSV`, `Anki TSV`, `JSON`, `Markdown (.md)`, `XML`, `Youdao XML (<wordbook><item>...)`, and `TXT`.
 
 - **Multi-Engine Text-to-Speech (TTS)**
-  - **Microsoft Edge Neural TTS** (`wss://speech.platform.bing.com` with `Sec-MS-GEC` + `Event::WebSocketReady` & automatic HTTP/browser fallback), **Azure Neural Speech TTS** (`azure-speech-api-key`), **Youdao DictVoice** (US/UK accents), **Chunked Long-Text Google TTS**, **Independent OpenAI TTS** (`openaiTtsBaseUrl`, `openai-tts-api-key`, `ballad`/`marin`/`cedar`, `instructions`), and **Browser `speechSynthesis`**.
+  - **Microsoft Edge Neural TTS** (`wss://speech.platform.bing.com` with `Sec-MS-GEC` + `Event::WebSocketReady` & automatic HTTP/browser fallback), **Azure Neural Speech TTS** (`azure-speech-api-key`), **Youdao DictVoice** (US/UK accents), **Chunked Long-Text Google TTS**, **Independent OpenAI TTS** (`openaiTtsBaseUrl`, per-origin `openai-tts-key/*` secret group slot, `ballad`/`marin`/`cedar`, `instructions`), and **Browser `speechSynthesis`**.
 
 ## Settings Pages & Commands
 
@@ -65,7 +65,7 @@ An OpenIDEA plugin bringing [YiiGuxing/TranslationPlugin](https://github.com/Yii
 | `storage` | required (low) | Persist Word Book, translation history, TTL cache, and overrides. |
 | `events` | required (low) | Sync settings changes, ContentTab actions, and Edge TTS WebSocket frames. |
 | `project.read` | optional (low) | Inline end-of-line comment decorations & Edge TTS WebSocket host binding. |
-| `secrets` | optional (medium) | OS keychain injection via `{{secret:...}}` headers (`openai-api-key`, `openai-tts-api-key`, `azure-speech-api-key`, `deepl-api-key`, `microsoft-api-key`, `google-api-key`). |
+| `secrets` | optional (medium) | OS keychain injection via `{{secret:...}}` headers: per-origin `[[contributes.secretGroups]]` slots (`openai-key/*`, `openai-tts-key/*`, `deepl-key/*`, `microsoft-key/*`) plus fixed-origin secrets (`google-api-key`, `azure-speech-api-key`). |
 | `net:*` & `net:ask` | required / optional (medium) | Scoped API/WebSocket translation and TTS endpoints; `net:ask` prompts on first use for custom URLs. |
 
 - **No high-risk capabilities**: No `process:*`, `fs.read:*`, `fs.write:*`, `project.write`, `ipc:*`, or `ide.commands` permissions are requested.

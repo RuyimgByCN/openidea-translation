@@ -2,6 +2,7 @@ use crate::languages::normalize_lang_pref;
 use openidea_plugin::Error;
 use openidea_plugin::host::{self, storage};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 pub const OVERRIDE_ENGINE: &str = "override:engine";
 pub const OVERRIDE_SOURCE_LANG: &str = "override:sourceLang";
@@ -13,7 +14,14 @@ pub const OVERRIDE_DOC_BILINGUAL: &str = "override:docBilingualMode";
 pub const OVERRIDE_TTS_ENGINE: &str = "override:ttsEngine";
 pub const OVERRIDE_EDGE_VOICE: &str = "override:edgeVoice";
 pub const STATE_LAST_TARGET_LANG: &str = "state:lastTargetLang";
-pub const BOUND_ORIGIN_PREFIX: &str = "bound_origin:";
+pub const SECRET_GROUP_OPENAI: &str = "openai-key";
+pub const SECRET_GROUP_OPENAI_TTS: &str = "openai-tts-key";
+pub const SECRET_GROUP_DEEPL: &str = "deepl-key";
+pub const SECRET_GROUP_MICROSOFT: &str = "microsoft-key";
+pub const LEGACY_SECRET_OPENAI: &str = "openai-api-key";
+pub const LEGACY_SECRET_OPENAI_TTS: &str = "openai-tts-api-key";
+pub const LEGACY_SECRET_DEEPL: &str = "deepl-api-key";
+pub const LEGACY_SECRET_MICROSOFT: &str = "microsoft-api-key";
 pub const OPENAI_DEFAULT_ORIGIN: &str = "https://api.openai.com";
 pub const DEEPL_FREE_ORIGIN: &str = "https://api-free.deepl.com";
 pub const DEEPL_PRO_ORIGIN: &str = "https://api.deepl.com";
@@ -32,7 +40,7 @@ pub struct ParsedOrigin {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EndpointAuth {
     AttachSecret {
-        secret_name: &'static str,
+        secret_name: String,
         origin: String,
     },
     KeylessLoopback {
@@ -43,23 +51,20 @@ pub enum EndpointAuth {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EndpointSecretCheck {
     ReadyWithSecret {
-        secret_name: &'static str,
+        secret_name: String,
         origin: String,
     },
     ReadyKeylessLoopback {
         origin: String,
     },
     MissingSecret {
-        secret_name: &'static str,
+        secret_name: String,
         origin: String,
-    },
-    NeedsBinding {
-        secret_name: &'static str,
-        target_origin: String,
-        bound_origin: Option<String>,
+        legacy_secret_present: bool,
+        legacy_secret_name: &'static str,
     },
     RequiresHttps {
-        secret_name: &'static str,
+        secret_group: &'static str,
         origin: String,
     },
     InvalidUrl(String),
@@ -77,7 +82,8 @@ impl EndpointSecretCheck {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EndpointBindingTarget {
     pub id: &'static str,
-    pub secret_name: &'static str,
+    pub secret_group: &'static str,
+    pub legacy_secret_name: &'static str,
     pub label_en: &'static str,
     pub label_zh: &'static str,
     pub url: String,
@@ -741,11 +747,19 @@ impl TranslationConfig {
         }
     }
 
-    pub fn effective_tts_secret_name(&self) -> &'static str {
-        if host::secret_is_set("openai-tts-api-key") {
-            "openai-tts-api-key"
-        } else {
-            "openai-api-key"
+    pub fn openai_tts_shares_chat_origin(&self) -> bool {
+        if self.openai_tts_base_url.trim().is_empty() {
+            return true;
+        }
+        let Ok(chat_url) = self.openai_chat_url() else {
+            return false;
+        };
+        let Ok(tts_url) = self.openai_tts_url() else {
+            return false;
+        };
+        match (parse_exact_origin(&chat_url), parse_exact_origin(&tts_url)) {
+            (Ok(c), Ok(t)) => c.is_https && t.is_https && c.origin == t.origin,
+            _ => false,
         }
     }
 
@@ -801,35 +815,114 @@ impl TranslationConfig {
 
     pub fn inspect_openai_secret(&self) -> EndpointSecretCheck {
         match self.openai_chat_url() {
-            Ok(url) => inspect_endpoint_secret("openai-api-key", &url, true),
+            Ok(url) => inspect_endpoint_secret(
+                SECRET_GROUP_OPENAI,
+                LEGACY_SECRET_OPENAI,
+                &url,
+                true,
+            ),
             Err(err) => EndpointSecretCheck::InvalidUrl(err.to_string()),
         }
     }
 
     pub fn inspect_openai_tts_secret(&self) -> EndpointSecretCheck {
-        match self.openai_tts_url() {
-            Ok(url) => inspect_endpoint_secret(self.effective_tts_secret_name(), &url, true),
-            Err(err) => EndpointSecretCheck::InvalidUrl(err.to_string()),
+        let url = match self.openai_tts_url() {
+            Ok(url) => url,
+            Err(err) => return EndpointSecretCheck::InvalidUrl(err.to_string()),
+        };
+        let parsed = match parse_exact_origin(&url) {
+            Ok(p) => p,
+            Err(err) => return EndpointSecretCheck::InvalidUrl(err.to_string()),
+        };
+        if !parsed.is_https {
+            if parsed.is_loopback {
+                return EndpointSecretCheck::ReadyKeylessLoopback {
+                    origin: parsed.origin,
+                };
+            }
+            return EndpointSecretCheck::RequiresHttps {
+                secret_group: SECRET_GROUP_OPENAI_TTS,
+                origin: parsed.origin,
+            };
         }
+        let dedicated_slot = match endpoint_secret_slot_for_parsed(SECRET_GROUP_OPENAI_TTS, &parsed) {
+            Ok(slot) => slot,
+            Err(err) => return EndpointSecretCheck::InvalidUrl(err.to_string()),
+        };
+        if host::secret_is_set(&dedicated_slot) {
+            return EndpointSecretCheck::ReadyWithSecret {
+                secret_name: dedicated_slot,
+                origin: parsed.origin,
+            };
+        }
+        let shares_chat_origin = self.openai_tts_shares_chat_origin();
+        if shares_chat_origin
+            && let Ok(chat_slot) = endpoint_secret_slot_for_parsed(SECRET_GROUP_OPENAI, &parsed)
+            && host::secret_is_set(&chat_slot)
+        {
+            return EndpointSecretCheck::ReadyWithSecret {
+                secret_name: chat_slot,
+                origin: parsed.origin,
+            };
+        }
+        if parsed.is_loopback {
+            return EndpointSecretCheck::ReadyKeylessLoopback {
+                origin: parsed.origin,
+            };
+        }
+        let legacy_tts = host::secret_is_set(LEGACY_SECRET_OPENAI_TTS);
+        let legacy_chat = shares_chat_origin && host::secret_is_set(LEGACY_SECRET_OPENAI);
+        EndpointSecretCheck::MissingSecret {
+            secret_name: dedicated_slot,
+            origin: parsed.origin,
+            legacy_secret_present: legacy_tts || legacy_chat,
+            legacy_secret_name: if legacy_tts {
+                LEGACY_SECRET_OPENAI_TTS
+            } else {
+                LEGACY_SECRET_OPENAI
+            },
+        }
+    }
+
+    pub fn resolve_openai_tts_secret(&self) -> Result<EndpointAuth, Error> {
+        resolve_from_check(self.inspect_openai_tts_secret())
+    }
+
+    pub fn has_dedicated_openai_tts_key(&self) -> bool {
+        self.openai_tts_url()
+            .ok()
+            .and_then(|url| endpoint_secret_slot(SECRET_GROUP_OPENAI_TTS, &url).ok())
+            .is_some_and(|(slot, _)| host::secret_is_set(&slot))
     }
 
     pub fn inspect_deepl_secret(&self) -> EndpointSecretCheck {
         match self.deepl_endpoint_url() {
-            Ok(url) => inspect_endpoint_secret("deepl-api-key", &url, false),
+            Ok(url) => inspect_endpoint_secret(
+                SECRET_GROUP_DEEPL,
+                LEGACY_SECRET_DEEPL,
+                &url,
+                false,
+            ),
             Err(err) => EndpointSecretCheck::InvalidUrl(err.to_string()),
         }
     }
 
     pub fn inspect_microsoft_azure_secret(&self) -> EndpointSecretCheck {
         let base = self.microsoft_azure_base_url();
-        inspect_endpoint_secret("microsoft-api-key", &base, false)
+        inspect_endpoint_secret(
+            SECRET_GROUP_MICROSOFT,
+            LEGACY_SECRET_MICROSOFT,
+            &base,
+            false,
+        )
     }
 
     pub fn binding_targets(&self) -> Vec<EndpointBindingTarget> {
         let mut out = Vec::with_capacity(4);
         out.push(EndpointBindingTarget {
             id: "openai",
-            secret_name: "openai-api-key",
+            secret_group: SECRET_GROUP_OPENAI,
+            legacy_secret_name: LEGACY_SECRET_OPENAI,
             label_en: "OpenAI / Compatible LLM",
             label_zh: "OpenAI / 兼容大模型",
             url: self
@@ -839,7 +932,8 @@ impl TranslationConfig {
         });
         out.push(EndpointBindingTarget {
             id: "openai-tts",
-            secret_name: self.effective_tts_secret_name(),
+            secret_group: SECRET_GROUP_OPENAI_TTS,
+            legacy_secret_name: LEGACY_SECRET_OPENAI_TTS,
             label_en: "OpenAI TTS",
             label_zh: "OpenAI 语音朗读",
             url: self
@@ -852,7 +946,8 @@ impl TranslationConfig {
             .unwrap_or_else(|_| self.deepl_custom_url.clone());
         out.push(EndpointBindingTarget {
             id: "deepl",
-            secret_name: "deepl-api-key",
+            secret_group: SECRET_GROUP_DEEPL,
+            legacy_secret_name: LEGACY_SECRET_DEEPL,
             label_en: "DeepL",
             label_zh: "DeepL 翻译",
             url: deepl_url,
@@ -861,7 +956,8 @@ impl TranslationConfig {
         let ms_url = self.microsoft_azure_base_url();
         out.push(EndpointBindingTarget {
             id: "microsoft",
-            secret_name: "microsoft-api-key",
+            secret_group: SECRET_GROUP_MICROSOFT,
+            legacy_secret_name: LEGACY_SECRET_MICROSOFT,
             label_en: "Microsoft Azure Translator",
             label_zh: "微软 Azure 翻译",
             url: ms_url,
@@ -876,7 +972,7 @@ impl TranslationConfig {
         let openai_tts_check = self.inspect_openai_tts_secret();
         let deepl_check = self.inspect_deepl_secret();
         let ms_azure_check = self.inspect_microsoft_azure_secret();
-        let openai_tts_key = host::secret_is_set("openai-tts-api-key");
+        let openai_tts_key = self.has_dedicated_openai_tts_key();
         let google_key = host::secret_is_set("google-api-key");
         let azure_speech_key = host::secret_is_set("azure-speech-api-key");
 
@@ -906,13 +1002,6 @@ impl TranslationConfig {
                         EndpointSecretCheck::ReadyWithSecret { .. } => {
                             format!("Azure ({})", self.microsoft_region)
                         }
-                        EndpointSecretCheck::NeedsBinding { target_origin, .. } => {
-                            if zh {
-                                format!("需绑定密钥 · {}", host_display(target_origin))
-                            } else {
-                                format!("Bind key · {}", host_display(target_origin))
-                            }
-                        }
                         EndpointSecretCheck::RequiresHttps { origin, .. } => {
                             if zh {
                                 format!("需要 HTTPS · {}", host_display(origin))
@@ -923,8 +1012,15 @@ impl TranslationConfig {
                         EndpointSecretCheck::InvalidUrl(_) => {
                             if zh { "自定义地址无效" } else { "Invalid custom endpoint URL" }.to_owned()
                         }
-                        _ => {
-                            if zh { "缺少 microsoft-api-key 密钥" } else { "Needs microsoft-api-key secret" }.to_owned()
+                        EndpointSecretCheck::MissingSecret { origin, .. } => {
+                            if zh {
+                                format!("需配置端点密钥 · {}", host_display(origin))
+                            } else {
+                                format!("Configure key · {}", host_display(origin))
+                            }
+                        }
+                        EndpointSecretCheck::ReadyKeylessLoopback { .. } => {
+                            format!("Azure ({})", self.microsoft_region)
                         }
                     }
                 },
@@ -945,13 +1041,6 @@ impl TranslationConfig {
                             format!("{} · local (keyless)", self.openai_model)
                         }
                     }
-                    EndpointSecretCheck::NeedsBinding { target_origin, .. } => {
-                        if zh {
-                            format!("需绑定密钥 · {}", host_display(target_origin))
-                        } else {
-                            format!("Bind key · {}", host_display(target_origin))
-                        }
-                    }
                     EndpointSecretCheck::RequiresHttps { origin, .. } => {
                         if zh {
                             format!("需要 HTTPS · {}", host_display(origin))
@@ -962,8 +1051,12 @@ impl TranslationConfig {
                     EndpointSecretCheck::InvalidUrl(_) => {
                         if zh { "OpenAI 地址无效" } else { "Invalid OpenAI base URL" }.to_owned()
                     }
-                    EndpointSecretCheck::MissingSecret { .. } => {
-                        if zh { "缺少 openai-api-key 密钥" } else { "Needs openai-api-key secret" }.to_owned()
+                    EndpointSecretCheck::MissingSecret { origin, .. } => {
+                        if zh {
+                            format!("需配置端点密钥 · {}", host_display(origin))
+                        } else {
+                            format!("Configure key · {}", host_display(origin))
+                        }
                     }
                 },
             },
@@ -976,13 +1069,6 @@ impl TranslationConfig {
                     EndpointSecretCheck::ReadyWithSecret { .. } => {
                         format!("{} · {}", self.deepl_tier, if zh { "密钥已就绪" } else { "Key ready" })
                     }
-                    EndpointSecretCheck::NeedsBinding { target_origin, .. } => {
-                        if zh {
-                            format!("需绑定密钥 · {}", host_display(target_origin))
-                        } else {
-                            format!("Bind key · {}", host_display(target_origin))
-                        }
-                    }
                     EndpointSecretCheck::RequiresHttps { origin, .. } => {
                         if zh {
                             format!("需要 HTTPS · {}", host_display(origin))
@@ -993,8 +1079,15 @@ impl TranslationConfig {
                     EndpointSecretCheck::InvalidUrl(_) => {
                         if zh { "自定义地址无效" } else { "Invalid custom URL" }.to_owned()
                     }
-                    _ => {
-                        if zh { "缺少 deepl-api-key 密钥" } else { "Needs deepl-api-key secret" }.to_owned()
+                    EndpointSecretCheck::MissingSecret { origin, .. } => {
+                        if zh {
+                            format!("需配置端点密钥 · {}", host_display(origin))
+                        } else {
+                            format!("Configure key · {}", host_display(origin))
+                        }
+                    }
+                    EndpointSecretCheck::ReadyKeylessLoopback { .. } => {
+                        format!("{} · {}", self.deepl_tier, if zh { "本机免密钥" } else { "local" })
                     }
                 },
             },
@@ -1303,34 +1396,72 @@ pub fn parse_exact_origin(raw: &str) -> Result<ParsedOrigin, Error> {
     })
 }
 
-fn bound_origin_storage_key(secret_name: &str) -> String {
-    format!("{BOUND_ORIGIN_PREFIX}{secret_name}")
-}
-
-pub fn bound_secret_origin(secret_name: &str) -> Option<String> {
-    let raw = storage_string(&bound_origin_storage_key(secret_name))?;
-    let parsed = parse_exact_origin(&raw).ok()?;
-    if parsed.is_https {
-        Some(parsed.origin)
-    } else {
-        None
-    }
-}
-
-pub fn set_bound_secret_origin(secret_name: &str, origin: &str) -> Result<String, Error> {
-    let parsed = parse_exact_origin(origin)?;
+/// Builds a deterministic, collision-resistant secret group entry ID
+/// (`[a-z0-9][a-z0-9._-]*`, max 64 chars) from a normalized HTTPS origin.
+pub fn origin_secret_entry_id(parsed: &ParsedOrigin) -> Result<String, Error> {
     if !parsed.is_https {
         return Err(Error::Invalid(format!(
-            "Cannot bind secret `{secret_name}` to non-HTTPS origin `{}` (HTTPS is required for credentials)",
+            "Cannot derive secret slot for non-HTTPS origin `{}` (HTTPS is required for credentials)",
             parsed.origin
         )));
     }
-    storage::set(&bound_origin_storage_key(secret_name), &parsed.origin)?;
-    Ok(parsed.origin)
+    let digest = Sha256::digest(parsed.origin.as_bytes());
+    let hash16 = &hex::encode(digest)[..16];
+
+    let raw_label = match parsed.port {
+        Some(port) => format!("{}_{port}", parsed.host),
+        None => parsed.host.clone(),
+    };
+    let mut prefix = String::with_capacity(raw_label.len().min(47));
+    if parsed.host.starts_with('[') {
+        prefix.push_str("ipv6-");
+    }
+    for ch in raw_label.chars() {
+        if prefix.len() >= 47 {
+            break;
+        }
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_lowercase() || lower.is_ascii_digit() || matches!(lower, '.' | '_' | '-') {
+            prefix.push(lower);
+        } else if matches!(lower, ':' | '[' | ']') {
+            if !prefix.ends_with('-') && !prefix.is_empty() {
+                prefix.push('-');
+            }
+        }
+    }
+    let trimmed = prefix.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    let clean_prefix = if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    {
+        "origin"
+    } else {
+        trimmed
+    };
+    let max_prefix = 64 - 1 - hash16.len();
+    let bounded = &clean_prefix[..clean_prefix.len().min(max_prefix)];
+    let bounded = bounded.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+    let final_prefix = if bounded.is_empty() { "origin" } else { bounded };
+    Ok(format!("{final_prefix}-{hash16}"))
+}
+
+fn endpoint_secret_slot_for_parsed(group: &str, parsed: &ParsedOrigin) -> Result<String, Error> {
+    let entry = origin_secret_entry_id(parsed)?;
+    Ok(format!("{group}/{entry}"))
+}
+
+/// Returns the per-origin `<group>/<entry>` secret slot name and normalized HTTPS origin for `url`.
+pub fn endpoint_secret_slot(group: &str, url: &str) -> Result<(String, ParsedOrigin), Error> {
+    let parsed = parse_exact_origin(url)?;
+    let slot = endpoint_secret_slot_for_parsed(group, &parsed)?;
+    Ok((slot, parsed))
 }
 
 pub fn inspect_endpoint_secret(
-    secret_name: &'static str,
+    secret_group: &'static str,
+    legacy_secret_name: &'static str,
     url: &str,
     allow_keyless_loopback: bool,
 ) -> EndpointSecretCheck {
@@ -1346,50 +1477,39 @@ pub fn inspect_endpoint_secret(
             };
         }
         return EndpointSecretCheck::RequiresHttps {
-            secret_name,
+            secret_group,
             origin: parsed.origin,
         };
     }
 
-    let has_secret = host::secret_is_set(secret_name);
-    if !has_secret {
-        if allow_keyless_loopback && parsed.is_loopback {
-            return EndpointSecretCheck::ReadyKeylessLoopback {
-                origin: parsed.origin,
-            };
-        }
-        return EndpointSecretCheck::MissingSecret {
-            secret_name,
+    let slot = match endpoint_secret_slot_for_parsed(secret_group, &parsed) {
+        Ok(s) => s,
+        Err(err) => return EndpointSecretCheck::InvalidUrl(err.to_string()),
+    };
+
+    if host::secret_is_set(&slot) {
+        return EndpointSecretCheck::ReadyWithSecret {
+            secret_name: slot,
             origin: parsed.origin,
         };
     }
 
-    match bound_secret_origin(secret_name) {
-        Some(bound_origin) if bound_origin == parsed.origin => {
-            EndpointSecretCheck::ReadyWithSecret {
-                secret_name,
-                origin: parsed.origin,
-            }
-        }
-        _ if allow_keyless_loopback && parsed.is_loopback => {
-            EndpointSecretCheck::ReadyKeylessLoopback {
-                origin: parsed.origin,
-            }
-        }
-        other => EndpointSecretCheck::NeedsBinding {
-            secret_name,
-            target_origin: parsed.origin,
-            bound_origin: other,
-        },
+    if allow_keyless_loopback && parsed.is_loopback {
+        return EndpointSecretCheck::ReadyKeylessLoopback {
+            origin: parsed.origin,
+        };
+    }
+
+    EndpointSecretCheck::MissingSecret {
+        secret_name: slot,
+        origin: parsed.origin,
+        legacy_secret_present: host::secret_is_set(legacy_secret_name),
+        legacy_secret_name,
     }
 }
 
-pub fn resolve_endpoint_secret(
-    secret_name: &'static str,
-    url: &str,
-    allow_keyless_loopback: bool,
-) -> Result<EndpointAuth, Error> {
-    match inspect_endpoint_secret(secret_name, url, allow_keyless_loopback) {
+fn resolve_from_check(check: EndpointSecretCheck) -> Result<EndpointAuth, Error> {
+    match check {
         EndpointSecretCheck::ReadyWithSecret {
             secret_name,
             origin,
@@ -1403,32 +1523,41 @@ pub fn resolve_endpoint_secret(
         EndpointSecretCheck::MissingSecret {
             secret_name,
             origin,
-        } => Err(Error::Invalid(format!(
-            "Endpoint `{origin}` requires secret `{secret_name}` in Settings -> Plugins -> Secrets"
-        ))),
-        EndpointSecretCheck::RequiresHttps {
-            secret_name,
-            origin,
-        } => Err(Error::Invalid(format!(
-            "Endpoint `{origin}` must use HTTPS when carrying credentials (`{secret_name}`). Plain HTTP is only allowed for keyless loopback endpoints."
-        ))),
-        EndpointSecretCheck::NeedsBinding {
-            secret_name,
-            target_origin,
-            bound_origin,
+            legacy_secret_present,
+            legacy_secret_name,
         } => {
-            if let Some(prev) = bound_origin {
+            if legacy_secret_present {
                 Err(Error::Invalid(format!(
-                    "Secret `{secret_name}` is bound to `{prev}` and will not be sent to `{target_origin}`. Run `Translation: Bind API Key to Current Endpoint` after confirming `{secret_name}` belongs to `{target_origin}`."
+                    "Endpoint `{origin}` requires its own secret slot `{secret_name}`. Existing shared secret `{legacy_secret_name}` is no longer reused across origins; run `Translation: Configure API Key for Current Endpoint` to explicitly set up a key for `{origin}`."
                 )))
             } else {
                 Err(Error::Invalid(format!(
-                    "Secret `{secret_name}` is not bound to endpoint `{target_origin}`. Run `Translation: Bind API Key to Current Endpoint` to explicitly confirm `{secret_name}` belongs to `{target_origin}`."
+                    "Endpoint `{origin}` has no API key configured in slot `{secret_name}`. Run `Translation: Configure API Key for Current Endpoint` to set an API key for `{origin}`."
                 )))
             }
         }
+        EndpointSecretCheck::RequiresHttps {
+            secret_group,
+            origin,
+        } => Err(Error::Invalid(format!(
+            "Endpoint `{origin}` must use HTTPS when carrying credentials (`{secret_group}`). Plain HTTP is only allowed for keyless loopback endpoints."
+        ))),
         EndpointSecretCheck::InvalidUrl(msg) => Err(Error::Invalid(msg)),
     }
+}
+
+pub fn resolve_endpoint_secret(
+    secret_group: &'static str,
+    legacy_secret_name: &'static str,
+    url: &str,
+    allow_keyless_loopback: bool,
+) -> Result<EndpointAuth, Error> {
+    resolve_from_check(inspect_endpoint_secret(
+        secret_group,
+        legacy_secret_name,
+        url,
+        allow_keyless_loopback,
+    ))
 }
 
 pub fn is_loopback_url(url: &str) -> bool {
@@ -1473,13 +1602,71 @@ mod tests {
         assert!(snap.engines.iter().find(|e| e.id == "baidu").unwrap().configured);
         assert!(snap.engines.iter().find(|e| e.id == "alibaba").unwrap().configured);
         assert!(snap.tts_secrets_status.azure_speech_ready);
-        // Unbound legacy openai-tts-api-key must NOT be reported ready even at the official default origin.
+        // Legacy shared openai-tts-api-key must NOT be reported ready even at the official default origin.
         assert!(!snap.tts_secrets_status.openai_tts_ready);
-        assert!(snap.tts_secrets_status.has_separate_openai_tts_key);
+        assert!(!snap.tts_secrets_status.has_separate_openai_tts_key);
 
-        set_bound_secret_origin("openai-tts-api-key", OPENAI_DEFAULT_ORIGIN).unwrap();
+        let (tts_slot, _) = endpoint_secret_slot(SECRET_GROUP_OPENAI_TTS, OPENAI_DEFAULT_ORIGIN).unwrap();
+        host.set_secret(&tts_slot, "SECRET_OPENAI_TTS_ORIGIN");
         let snap_bound = cfg.snapshot();
         assert!(snap_bound.tts_secrets_status.openai_tts_ready);
+        assert!(snap_bound.tts_secrets_status.has_separate_openai_tts_key);
+    }
+
+    #[test]
+    fn endpoint_secret_slots_are_distinct_valid_ids_per_normalized_origin() {
+        let (s_default, _) = endpoint_secret_slot(
+            SECRET_GROUP_OPENAI,
+            "https://API.OPENAI.COM:443/v1/chat/completions",
+        )
+        .unwrap();
+        let (s_same, _) = endpoint_secret_slot(
+            SECRET_GROUP_OPENAI,
+            "https://api.openai.com/v1",
+        )
+        .unwrap();
+        assert_eq!(s_default, s_same);
+
+        let (s_port, _) = endpoint_secret_slot(
+            SECRET_GROUP_OPENAI,
+            "https://api.openai.com:8443/v1",
+        )
+        .unwrap();
+        let (s_other, _) = endpoint_secret_slot(
+            SECRET_GROUP_OPENAI,
+            "https://api.deepseek.com/v1",
+        )
+        .unwrap();
+        let (s_ipv6, _) = endpoint_secret_slot(
+            SECRET_GROUP_OPENAI,
+            "https://[2001:db8::1]:8443/v1",
+        )
+        .unwrap();
+        let long_url = format!("https://{}.example.com/v1", "a".repeat(80));
+        let (s_long, _) = endpoint_secret_slot(SECRET_GROUP_OPENAI, &long_url).unwrap();
+
+        assert_ne!(s_default, s_port);
+        assert_ne!(s_default, s_other);
+        assert_ne!(s_default, s_ipv6);
+        assert_ne!(s_default, s_long);
+
+        for slot in [&s_default, &s_port, &s_other, &s_ipv6, &s_long] {
+            let (group, entry) = slot.split_once('/').unwrap();
+            assert_eq!(group, SECRET_GROUP_OPENAI);
+            assert!(!entry.is_empty() && entry.len() <= 64, "bad len: {entry}");
+            assert!(
+                entry.chars().next().unwrap().is_ascii_lowercase()
+                    || entry.chars().next().unwrap().is_ascii_digit(),
+                "bad first char: {entry}"
+            );
+            assert!(
+                entry
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-')),
+                "bad chars: {entry}"
+            );
+        }
+        assert!(endpoint_secret_slot(SECRET_GROUP_OPENAI, "http://api.openai.com/v1").is_err());
     }
 
     #[test]

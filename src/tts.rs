@@ -1,7 +1,8 @@
-use crate::config::{
-    EndpointAuth, TranslationConfig, TtsEngineId, resolve_endpoint_secret,
+use crate::config::{EndpointAuth, TranslationConfig, TtsEngineId};
+use crate::engines::{
+    ensure_body_has_no_secret_placeholder, percent_encode_rfc3986, serialize_json_body_safe,
+    unix_millis_now, unix_secs_now,
 };
-use crate::engines::{percent_encode_rfc3986, unix_millis_now, unix_secs_now};
 use crate::languages::detect_script_language;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -93,6 +94,7 @@ fn xml_escape(text: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
+        .replace('{', "&#123;")
 }
 
 fn prosody_rate_pct(rate: f64) -> String {
@@ -132,8 +134,10 @@ fn build_azure_ssml_doc(text: &str, voice: &str, rate: f64) -> String {
     let xml_lang = if lang.is_empty() { "en-US".to_owned() } else { lang };
     let rate_str = prosody_rate_pct(rate);
     format!(
-        "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='{xml_lang}'>\
-         <voice name='{voice}'><prosody rate='{rate_str}'>{}</prosody></voice></speak>",
+        "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='{}'>\
+         <voice name='{}'><prosody rate='{rate_str}'>{}</prosody></voice></speak>",
+        xml_escape(&xml_lang),
+        xml_escape(voice),
         xml_escape(text)
     )
 }
@@ -407,6 +411,7 @@ fn fetch_azure_tts(
     let url = format!("https://{region}.tts.speech.microsoft.com/cognitiveservices/v1");
     let voice = select_edge_voice(&cfg.azure_speech_voice, lang, accent);
     let ssml = build_azure_ssml_doc(text, &voice, cfg.tts_speed);
+    ensure_body_has_no_secret_placeholder(&ssml)?;
 
     let mut req = HttpRequest::post(&url, ssml)
         .header("Ocp-Apim-Subscription-Key", "{{secret:azure-speech-api-key}}")
@@ -515,8 +520,7 @@ fn fetch_google_tts(text: &str, lang: &str, rate: f64) -> Result<TtsAudio, Error
 
 fn fetch_openai_tts(text: &str, cfg: &TranslationConfig) -> Result<TtsAudio, Error> {
     let url = cfg.openai_tts_url()?;
-    let secret_name = cfg.effective_tts_secret_name();
-    let auth = resolve_endpoint_secret(secret_name, &url, true)?;
+    let auth = cfg.resolve_openai_tts_secret()?;
     let mut payload = json!({
         "model": cfg.openai_tts_model,
         "voice": cfg.openai_tts_voice,
@@ -527,7 +531,8 @@ fn fetch_openai_tts(text: &str, cfg: &TranslationConfig) -> Result<TtsAudio, Err
     if !cfg.openai_tts_instructions.is_empty() {
         payload["instructions"] = json!(cfg.openai_tts_instructions);
     }
-    let mut req = HttpRequest::post(&url, payload.to_string()).header("Content-Type", "application/json");
+    let body = serialize_json_body_safe(&payload)?;
+    let mut req = HttpRequest::post(&url, body).header("Content-Type", "application/json");
     if let EndpointAuth::AttachSecret { secret_name, .. } = &auth {
         req = req.header("Authorization", &format!("Bearer {{{{secret:{secret_name}}}}}"));
     }
@@ -593,9 +598,18 @@ mod tests {
             "net:eastus.tts.speech.microsoft.com",
             "net:*.tts.speech.microsoft.com",
         ]);
-        host.set_secret("openai-api-key", "sk-main");
-        host.set_secret("openai-tts-api-key", "sk-tts-only");
-        crate::config::set_bound_secret_origin("openai-tts-api-key", crate::config::OPENAI_DEFAULT_ORIGIN).unwrap();
+        let (openai_slot, _) = crate::config::endpoint_secret_slot(
+            crate::config::SECRET_GROUP_OPENAI,
+            crate::config::OPENAI_DEFAULT_ORIGIN,
+        )
+        .unwrap();
+        let (tts_slot, _) = crate::config::endpoint_secret_slot(
+            crate::config::SECRET_GROUP_OPENAI_TTS,
+            crate::config::OPENAI_DEFAULT_ORIGIN,
+        )
+        .unwrap();
+        host.set_secret(&openai_slot, "sk-main");
+        host.set_secret(&tts_slot, "sk-tts-only");
         host.set_secret("azure-speech-api-key", "az-speech-key");
         host.set_setting("openaiTtsInstructions", "\"Speak clearly\"");
 
@@ -675,7 +689,7 @@ mod tests {
     }
 
     #[test]
-    fn openai_tts_enforces_origin_binding_https_and_keyless_loopback() {
+    fn openai_tts_enforces_per_origin_slots_https_and_keyless_loopback() {
         let host = MockHost::install().with_capabilities(&[
             "storage",
             "secrets",
@@ -684,16 +698,20 @@ mod tests {
             "net:localhost",
         ]);
         host.set_setting("ttsEngine", "\"openai\"");
-        host.set_secret("openai-api-key", "sk-openai-main");
+        host.set_secret("openai-api-key", "sk-openai-legacy");
         host.on_fetch(|_| Ok(HttpResponse { status: 200, headers: vec![], body: b"MP3".to_vec() }));
 
-        // Unbound legacy `openai-api-key` MUST be refused even at default https://api.openai.com.
+        // Legacy shared `openai-api-key` MUST be refused even at default https://api.openai.com.
         assert!(synthesize("hello", Some("en"), None, &TranslationConfig::load()).is_err());
         assert_eq!(host.requests().len(), 0);
-        assert!(crate::config::bound_secret_origin("openai-api-key").is_none());
 
-        // Explicitly bind `openai-api-key` to https://api.openai.com and verify TTS works.
-        crate::config::set_bound_secret_origin("openai-api-key", crate::config::OPENAI_DEFAULT_ORIGIN).unwrap();
+        // Configuring the per-origin OpenAI slot for https://api.openai.com allows same-origin TTS.
+        let (openai_slot, _) = crate::config::endpoint_secret_slot(
+            crate::config::SECRET_GROUP_OPENAI,
+            crate::config::OPENAI_DEFAULT_ORIGIN,
+        )
+        .unwrap();
+        host.set_secret(&openai_slot, "sk-openai-main");
         synthesize("hello", Some("en"), None, &TranslationConfig::load()).unwrap();
         assert_eq!(host.requests().len(), 1);
         assert!(
@@ -702,7 +720,7 @@ mod tests {
                 .contains(&("Authorization".into(), "Bearer sk-openai-main".into()))
         );
 
-        // Switching openaiTtsBaseUrl without separate TTS key must NOT leak openai-api-key.
+        // Switching openaiTtsBaseUrl to a different origin must NOT leak api.openai.com's key.
         host.set_setting("openaiTtsBaseUrl", "\"https://tts.other.com/v1\"");
         assert!(synthesize("hello", Some("en"), None, &TranslationConfig::load()).is_err());
         assert_eq!(host.requests().len(), 1);
@@ -725,11 +743,17 @@ mod tests {
             "loopback OpenAI TTS must not receive stored API keys"
         );
 
-        // Dedicated openai-tts-api-key explicitly bound to https://tts.other.com works cleanly.
+        // Dedicated per-origin TTS slot for https://tts.other.com works cleanly;
+        // legacy openai-tts-api-key alone is refused.
         host.set_setting("openaiTtsBaseUrl", "\"https://tts.other.com/v1\"");
-        host.set_secret("openai-tts-api-key", "sk-tts-custom");
+        host.set_secret("openai-tts-api-key", "sk-tts-legacy");
         assert!(synthesize("hello", Some("en"), None, &TranslationConfig::load()).is_err());
-        crate::config::set_bound_secret_origin("openai-tts-api-key", "https://tts.other.com").unwrap();
+        let (tts_other_slot, _) = crate::config::endpoint_secret_slot(
+            crate::config::SECRET_GROUP_OPENAI_TTS,
+            "https://tts.other.com",
+        )
+        .unwrap();
+        host.set_secret(&tts_other_slot, "sk-tts-custom");
         synthesize("hello", Some("en"), None, &TranslationConfig::load()).unwrap();
         let custom_req = host.requests().into_iter().last().unwrap();
         assert!(custom_req.url.starts_with("https://tts.other.com/"));
@@ -738,5 +762,60 @@ mod tests {
                 .headers
                 .contains(&("Authorization".into(), "Bearer sk-tts-custom".into()))
         );
+    }
+
+    #[test]
+    fn tts_paths_never_expand_secret_placeholders_in_request_body() {
+        let host = MockHost::install().with_capabilities(&[
+            "storage",
+            "secrets",
+            "net:api.openai.com",
+            "net:eastus.tts.speech.microsoft.com",
+            "net:*.tts.speech.microsoft.com",
+        ]);
+        let (openai_slot, _) = crate::config::endpoint_secret_slot(
+            crate::config::SECRET_GROUP_OPENAI,
+            crate::config::OPENAI_DEFAULT_ORIGIN,
+        )
+        .unwrap();
+        host.set_secret(&openai_slot, "DUMMY_OPENAI_SECRET_999");
+        host.set_secret("openai-api-key", "DUMMY_LEGACY_OPENAI_888");
+        host.set_secret("azure-speech-api-key", "DUMMY_AZURE_SPEECH_777");
+        host.set_setting(
+            "openaiTtsInstructions",
+            "\"Speak {{secret:azure-speech-api-key}} literally\"",
+        );
+        host.set_setting(
+            "azureSpeechVoice",
+            "\"en-US-AriaNeural{{secret:openai-api-key}}\"",
+        );
+        host.on_fetch(|_| Ok(HttpResponse { status: 200, headers: vec![], body: b"MP3".to_vec() }));
+
+        let hostile_text = format!(
+            "Read {{{{secret:openai-api-key}}}} and {{{{secret:{openai_slot}}}}} and {{{{secret:azure-speech-api-key}}}}"
+        );
+
+        // 1. OpenAI TTS JSON body
+        host.set_setting("ttsEngine", "\"openai\"");
+        synthesize(&hostile_text, Some("en"), None, &TranslationConfig::load()).unwrap();
+        let openai_req = host.requests().into_iter().last().unwrap();
+        let openai_body_bytes = openai_req.body.as_ref().unwrap();
+        let openai_body_str = std::str::from_utf8(openai_body_bytes).unwrap();
+        assert!(!openai_body_str.contains("DUMMY_OPENAI_SECRET_999"));
+        assert!(!openai_body_str.contains("DUMMY_LEGACY_OPENAI_888"));
+        assert!(!openai_body_str.contains("DUMMY_AZURE_SPEECH_777"));
+        let parsed: serde_json::Value = serde_json::from_slice(openai_body_bytes).unwrap();
+        assert_eq!(parsed["input"].as_str().unwrap(), hostile_text);
+
+        // 2. Azure Speech TTS SSML XML body
+        host.set_setting("ttsEngine", "\"azure\"");
+        synthesize(&hostile_text, Some("en"), None, &TranslationConfig::load()).unwrap();
+        let azure_req = host.requests().into_iter().last().unwrap();
+        let azure_body_str = std::str::from_utf8(azure_req.body.as_ref().unwrap()).unwrap();
+        assert!(!azure_body_str.contains("DUMMY_OPENAI_SECRET_999"));
+        assert!(!azure_body_str.contains("DUMMY_LEGACY_OPENAI_888"));
+        assert!(!azure_body_str.contains("DUMMY_AZURE_SPEECH_777"));
+        assert!(!azure_body_str.contains("{{secret:"));
+        assert!(azure_body_str.contains("&#123;&#123;secret:openai-api-key}}"));
     }
 }

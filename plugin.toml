@@ -1,12 +1,12 @@
 id = "ruyimg.translation"
 name = "Translation"
-version = "0.5.4"
+version = "0.5.5"
 description = "YiiGuxing TranslationPlugin for OpenIDEA: 7 translation engines with Multi-Engine Compare, Google spell check & Velocity OpenAI prompts, 6 TTS backends (Edge, Azure, Youdao, Google, OpenAI, Browser), multi-cursor Translate & Replace with naming styles & keepFormat, inline comment/doc & .ipynb translation with tag protection, Word Book with 7 export/import formats, Tag Manager & rendered doc translation toggle, Word of the Day (31 commands, 4 settings pages, zero high-risk permissions)."
 description-file = "DESCRIPTION.md"
 authors = ["ruyimg"]
 homepage = "https://github.com/RuyimgByCN/openidea-translation"
 license = "Apache-2.0"
-change-notes = "0.5.4 — OpenAI / Compatible LLM settings (#8): added `openaiSendTemperature` (boolean, default true) so users can omit the `temperature` parameter for reasoning models while preserving explicit `0.0` support when enabled, and added optional `openaiReasoningEffort` (`Default (Omit)`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or `custom` via `openaiReasoningEffortCustom`). Applied consistently across streaming, non-streaming, structured dictionary, document translation, and connection tests."
+change-notes = "0.5.5 — Credential hardening: (1) prevent host-side {{secret:...}} body expansion on all untrusted JSON/SSML/form request paths (including streaming and TTS) by escaping opening braces inside serialized strings and XML text, and sanitizing region headers; (2) isolate configurable-endpoint credentials into separate per-origin [[contributes.secretGroups]] slots (openai-key, openai-tts-key, deepl-key, microsoft-key) so replacing a key for one origin can never leak to another origin, while requiring explicit setup for existing shared credentials."
 change-notes-file = "CHANGELOG.md"
 categories = ["tools", "ai"]
 engines.openidea = "^1.26"
@@ -94,30 +94,30 @@ optional = [
 "net:setting:openaiTtsBaseUrl" = "Connect to the configured OpenAI TTS HTTPS or keyless loopback base URL (openaiTtsBaseUrl)"
 "net:ask" = "Connect to user-configured custom Google or third-party translation endpoints on approval"
 
-[[contributes.secrets]]
-name = "openai-api-key"
-label = "OpenAI / Compatible API Key"
-description = "Stored in the OS keychain, bound to an exact HTTPS origin, and injected into Authorization headers only for that bound OpenAI / compatible endpoint."
+[[contributes.secretGroups]]
+name = "openai-key"
+label = "OpenAI / Compatible Endpoint API Keys"
+description = "Per-origin API keys stored in the OS keychain. Each slot belongs to one normalized HTTPS origin and is never reused across origins."
 
-[[contributes.secrets]]
-name = "deepl-api-key"
-label = "DeepL Auth Key"
-description = "Stored in the OS keychain, bound to an exact HTTPS origin, and injected into DeepL-Auth-Key headers only for that bound DeepL endpoint."
+[[contributes.secretGroups]]
+name = "openai-tts-key"
+label = "OpenAI TTS Endpoint API Keys (Optional)"
+description = "Optional per-origin API keys for /audio/speech endpoints stored in the OS keychain, isolated per normalized HTTPS origin."
 
-[[contributes.secrets]]
-name = "microsoft-api-key"
-label = "Azure Translator Subscription Key"
-description = "Stored in the OS keychain, bound to an exact HTTPS origin, and injected into Ocp-Apim-Subscription-Key headers when Microsoft mode is set to azure."
+[[contributes.secretGroups]]
+name = "deepl-key"
+label = "DeepL Endpoint Auth Keys"
+description = "Per-origin DeepL auth keys stored in the OS keychain, isolated per normalized HTTPS origin."
+
+[[contributes.secretGroups]]
+name = "microsoft-key"
+label = "Azure Translator Endpoint Keys"
+description = "Per-origin Azure Translator subscription keys stored in the OS keychain, isolated per normalized HTTPS origin."
 
 [[contributes.secrets]]
 name = "google-api-key"
 label = "Google Cloud Translation API Key (Optional)"
 description = "Stored in the OS keychain and injected into X-Goog-Api-Key headers when Google mode is set to cloud-api."
-
-[[contributes.secrets]]
-name = "openai-tts-api-key"
-label = "OpenAI TTS API Key (Optional)"
-description = "Optional separate API key stored in the OS keychain and bound to an exact HTTPS origin for /audio/speech endpoints. Falls back to openai-api-key only when origins match."
 
 [[contributes.secrets]]
 name = "azure-speech-api-key"
@@ -214,7 +214,7 @@ title = "Test Connection"
 command = "test-connection"
 
 [[contributes.settings.pages.actions]]
-title = "Bind API Key to Endpoint"
+title = "Configure Endpoint API Key"
 command = "bind-endpoint-key"
 
 [[contributes.settings.pages]]
@@ -228,7 +228,7 @@ title = "Text-to-Speech"
 schema = "settings/tts.json"
 
 [[contributes.settings.pages.actions]]
-title = "Bind API Key to Endpoint"
+title = "Configure Endpoint API Key"
 command = "bind-endpoint-key"
 
 # --- Commands ---
@@ -338,7 +338,7 @@ category = "Translation"
 
 [[contributes.commands]]
 id = "bind-endpoint-key"
-title = "Translation: Bind API Key to Current Endpoint"
+title = "Translation: Configure API Key for Current Endpoint"
 category = "Translation"
 
 [[contributes.commands]]

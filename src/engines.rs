@@ -1,5 +1,7 @@
 use crate::config::{
-    EndpointAuth, EngineId, TranslationConfig, resolve_endpoint_secret,
+    EndpointAuth, EngineId, LEGACY_SECRET_DEEPL, LEGACY_SECRET_MICROSOFT, LEGACY_SECRET_OPENAI,
+    SECRET_GROUP_DEEPL, SECRET_GROUP_MICROSOFT, SECRET_GROUP_OPENAI, TranslationConfig,
+    resolve_endpoint_secret,
 };
 use crate::languages::{
     deepl_supports_formality, normalize_detected_code, to_alibaba_code, to_baidu_code,
@@ -134,6 +136,73 @@ fn hex_upper(nibble: u8) -> char {
     match nibble {
         0..=9 => (b'0' + nibble) as char,
         _ => (b'A' + (nibble - 10)) as char,
+    }
+}
+
+const SECRET_PLACEHOLDER_PREFIX: &str = "{{secret:";
+
+/// Serializes a JSON value for an HTTP request body while escaping `{` inside
+/// JSON string literals as `\u007b` so OpenIDEA's host-side `{{secret:...}}`
+/// UTF-8 body expansion can never be triggered by untrusted text or prompts.
+pub(crate) fn serialize_json_body_safe(value: &Value) -> Result<String, Error> {
+    let raw = serde_json::to_string(value)
+        .map_err(|e| Error::Failed(format!("JSON body serialize error: {e}")))?;
+    let mut out = String::with_capacity(raw.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    for ch in raw.chars() {
+        if in_string {
+            if escaped {
+                out.push(ch);
+                escaped = false;
+            } else {
+                match ch {
+                    '\\' => {
+                        out.push(ch);
+                        escaped = true;
+                    }
+                    '"' => {
+                        out.push(ch);
+                        in_string = false;
+                    }
+                    '{' => out.push_str("\\u007b"),
+                    _ => out.push(ch),
+                }
+            }
+        } else {
+            if ch == '"' {
+                in_string = true;
+            }
+            out.push(ch);
+        }
+    }
+    ensure_body_has_no_secret_placeholder(&out)?;
+    Ok(out)
+}
+
+pub(crate) fn ensure_body_has_no_secret_placeholder(body: &str) -> Result<(), Error> {
+    if body.contains(SECRET_PLACEHOLDER_PREFIX) {
+        return Err(Error::Invalid(
+            "Refused to send request body containing reserved secret placeholder".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn sanitize_azure_region_header(region: &str) -> Option<String> {
+    let trimmed = region.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("global") {
+        return None;
+    }
+    let clean: String = trimmed
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if clean.is_empty() || clean == "global" {
+        None
+    } else {
+        Some(clean)
     }
 }
 
@@ -586,9 +655,10 @@ fn translate_google_cloud(
     if source_lang != "auto" {
         payload["source"] = Value::String(to_google_code(source_lang).to_owned());
     }
+    let body = serialize_json_body_safe(&payload)?;
     let mut req = HttpRequest::post(
         "https://translation.googleapis.com/language/translate/v2",
-        payload.to_string(),
+        body,
     )
     .header("Content-Type", "application/json")
     .header("X-Goog-Api-Key", "{{secret:google-api-key}}");
@@ -662,18 +732,24 @@ fn translate_microsoft(
         }
         let base = cfg.microsoft_azure_base_url();
         let url = format!("{base}/translate?{query}");
-        let auth = resolve_endpoint_secret("microsoft-api-key", &url, false)?;
+        let auth = resolve_endpoint_secret(
+            SECRET_GROUP_MICROSOFT,
+            LEGACY_SECRET_MICROSOFT,
+            &url,
+            false,
+        )?;
         let EndpointAuth::AttachSecret { secret_name, .. } = auth else {
             return Err(Error::Invalid(
-                "Microsoft Azure mode requires secret `microsoft-api-key` in Settings -> Plugins"
+                "Microsoft Azure mode requires a per-origin API key configured via `Translation: Configure API Key for Current Endpoint`"
                     .into(),
             ));
         };
-        let mut req = HttpRequest::post(&url, json!([{ "Text": text }]).to_string())
+        let body = serialize_json_body_safe(&json!([{ "Text": text }]))?;
+        let mut req = HttpRequest::post(&url, body)
             .header("Content-Type", "application/json")
             .header("Ocp-Apim-Subscription-Key", &format!("{{{{secret:{secret_name}}}}}"));
-        if !cfg.microsoft_region.is_empty() && cfg.microsoft_region != "global" {
-            req = req.header("Ocp-Apim-Subscription-Region", &cfg.microsoft_region);
+        if let Some(region) = sanitize_azure_region_header(&cfg.microsoft_region) {
+            req = req.header("Ocp-Apim-Subscription-Region", &region);
         }
         req.timeout_ms = Some(15_000);
         let resp = host::fetch(&req)?;
@@ -686,7 +762,8 @@ fn translate_microsoft(
             "https://edge.microsoft.com/translate/translatetext?from={from_param}&to={}&isEnterpriseClient=false",
             percent_encode_rfc3986(to)
         );
-        let mut req = HttpRequest::post(&url, json!([text]).to_string())
+        let body = serialize_json_body_safe(&json!([text]))?;
+        let mut req = HttpRequest::post(&url, body)
             .header("Content-Type", "application/json");
         req.timeout_ms = Some(15_000);
         let resp = host::fetch(&req)?;
@@ -732,16 +809,22 @@ fn translate_microsoft(
                 percent_encode_rfc3986(to)
             );
             if let Ok(EndpointAuth::AttachSecret { secret_name, .. }) =
-                resolve_endpoint_secret("microsoft-api-key", &dict_url, false)
+                resolve_endpoint_secret(
+                    SECRET_GROUP_MICROSOFT,
+                    LEGACY_SECRET_MICROSOFT,
+                    &dict_url,
+                    false,
+                )
             {
-                let mut dreq = HttpRequest::post(&dict_url, json!([{ "Text": text }]).to_string())
+                let dbody = serialize_json_body_safe(&json!([{ "Text": text }]))?;
+                let mut dreq = HttpRequest::post(&dict_url, dbody)
                     .header("Content-Type", "application/json")
                     .header(
                         "Ocp-Apim-Subscription-Key",
                         &format!("{{{{secret:{secret_name}}}}}"),
                     );
-                if !cfg.microsoft_region.is_empty() && cfg.microsoft_region != "global" {
-                    dreq = dreq.header("Ocp-Apim-Subscription-Region", &cfg.microsoft_region);
+                if let Some(region) = sanitize_azure_region_header(&cfg.microsoft_region) {
+                    dreq = dreq.header("Ocp-Apim-Subscription-Region", &region);
                 }
                 dreq.timeout_ms = Some(6_000);
                 if let Ok(dresp) = host::fetch(&dreq)
@@ -912,7 +995,8 @@ fn try_openai_stream(
     messages: &[Value],
 ) -> Result<Option<String>, Error> {
     let payload = build_openai_chat_payload(model, messages, temperature, reasoning_effort, true);
-    let mut req = HttpRequest::post(url, payload.to_string())
+    let body = serialize_json_body_safe(&payload)?;
+    let mut req = HttpRequest::post(url, body)
         .header("Content-Type", "application/json")
         .header("Accept", "text/event-stream");
     if let EndpointAuth::AttachSecret { secret_name, .. } = auth {
@@ -956,7 +1040,7 @@ fn translate_openai(
     allow_stream: bool,
 ) -> Result<TranslationResult, Error> {
     let url = cfg.openai_chat_url()?;
-    let auth = resolve_endpoint_secret("openai-api-key", &url, true)?;
+    let auth = resolve_endpoint_secret(SECRET_GROUP_OPENAI, LEGACY_SECRET_OPENAI, &url, true)?;
 
     let custom_template = if is_document {
         cfg.openai_document_prompt.trim()
@@ -1042,8 +1126,9 @@ fn translate_openai(
 
     let payload =
         build_openai_chat_payload(&cfg.openai_model, &messages, temperature, reasoning_effort, false);
+    let req_body = serialize_json_body_safe(&payload)?;
 
-    let mut req = HttpRequest::post(&url, payload.to_string())
+    let mut req = HttpRequest::post(&url, req_body)
         .header("Content-Type", "application/json");
     if let EndpointAuth::AttachSecret { secret_name, .. } = &auth {
         req = req.header("Authorization", &format!("Bearer {{{{secret:{secret_name}}}}}"));
@@ -1203,10 +1288,11 @@ fn translate_deepl(
     cfg: &TranslationConfig,
 ) -> Result<TranslationResult, Error> {
     let url = cfg.deepl_endpoint_url()?;
-    let auth = resolve_endpoint_secret("deepl-api-key", &url, false)?;
+    let auth = resolve_endpoint_secret(SECRET_GROUP_DEEPL, LEGACY_SECRET_DEEPL, &url, false)?;
     let EndpointAuth::AttachSecret { secret_name, .. } = auth else {
         return Err(Error::Invalid(
-            "DeepL requires secret `deepl-api-key` in Settings -> Plugins".into(),
+            "DeepL requires a per-origin API key configured via `Translation: Configure API Key for Current Endpoint`"
+                .into(),
         ));
     };
 
@@ -1222,7 +1308,8 @@ fn translate_deepl(
         payload["formality"] = Value::String(cfg.deepl_formality.clone());
     }
 
-    let mut req = HttpRequest::post(&url, payload.to_string())
+    let req_body = serialize_json_body_safe(&payload)?;
+    let mut req = HttpRequest::post(&url, req_body)
         .header("Content-Type", "application/json")
         .header(
             "Authorization",
@@ -1298,6 +1385,7 @@ fn translate_youdao(
         ("signType", "v3"),
         ("curtime", &curtime),
     ]);
+    ensure_body_has_no_secret_placeholder(&body)?;
 
     let mut req = HttpRequest::post("https://openapi.youdao.com/api", body)
         .header("Content-Type", "application/x-www-form-urlencoded");
@@ -1475,6 +1563,7 @@ fn translate_baidu(
         ("salt", &salt),
         ("sign", &sign),
     ]);
+    ensure_body_has_no_secret_placeholder(&body)?;
 
     let mut req = HttpRequest::post("https://fanyi-api.baidu.com/api/trans/vip/translate", body)
         .header("Content-Type", "application/x-www-form-urlencoded");
@@ -1569,6 +1658,7 @@ fn translate_alibaba(
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
     let body = form_urlencode(&pairs);
+    ensure_body_has_no_secret_placeholder(&body)?;
 
     let region: String = cfg
         .alibaba_region_id
@@ -1748,13 +1838,18 @@ mod tests {
         assert_eq!(r1.source_lang, "en");
         assert!(host.requests().iter().all(|r| !r.url.contains("/translate/auth")));
 
-        // Azure mode requires explicit origin binding even for the official endpoint before sending key
+        // Azure mode requires a per-origin key slot (legacy shared secret alone is refused)
         host.set_setting("microsoftMode", "\"azure\"");
         host.set_setting("microsoftRegion", "\"eastasia\"");
-        host.set_secret("microsoft-api-key", "az-secret");
+        host.set_secret("microsoft-api-key", "az-legacy-shared");
         let cfg_az = TranslationConfig::load();
         assert!(translate_with_engine(EngineId::Microsoft, "token", "token", "en", "zh-CN", &cfg_az).is_err());
-        crate::config::set_bound_secret_origin("microsoft-api-key", crate::config::MICROSOFT_DEFAULT_ORIGIN).unwrap();
+        let (ms_slot, _) = crate::config::endpoint_secret_slot(
+            SECRET_GROUP_MICROSOFT,
+            crate::config::MICROSOFT_DEFAULT_ORIGIN,
+        )
+        .unwrap();
+        host.set_secret(&ms_slot, "az-secret");
         let r2 = translate_with_engine(EngineId::Microsoft, "token", "token", "en", "zh-CN", &cfg_az).unwrap();
         assert_eq!(r2.translation, "令牌");
         assert_eq!(r2.dict[0].pos, "noun");
@@ -1792,8 +1887,12 @@ mod tests {
     #[test]
     fn openai_supports_structured_dict_ollama_and_fallback() {
         let host = MockHost::install().with_capabilities(&["storage", "secrets", "net:api.openai.com", "net:localhost"]);
-        host.set_secret("openai-api-key", "sk-openai-1");
-        crate::config::set_bound_secret_origin("openai-api-key", crate::config::OPENAI_DEFAULT_ORIGIN).unwrap();
+        let (openai_slot, _) = crate::config::endpoint_secret_slot(
+            SECRET_GROUP_OPENAI,
+            crate::config::OPENAI_DEFAULT_ORIGIN,
+        )
+        .unwrap();
+        host.set_secret(&openai_slot, "sk-openai-1");
         host.on_fetch(|req| {
             let body: Value = serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
             let user_text = body["messages"][1]["content"].as_str().unwrap();
@@ -1848,7 +1947,7 @@ mod tests {
     }
 
     #[test]
-    fn openai_key_is_bound_to_exact_origin_and_refuses_provider_switch_and_plain_http() {
+    fn openai_key_is_isolated_per_origin_and_refuses_provider_switch_and_plain_http() {
         let host = MockHost::install().with_capabilities(&[
             "storage",
             "secrets",
@@ -1859,7 +1958,11 @@ mod tests {
             "net:localhost",
             "net:::1",
         ]);
-        host.set_secret("openai-api-key", "sk-openai-secret");
+        // Existing legacy shared key MUST be refused even at default https://api.openai.com
+        // (and even if an old bound_origin storage entry was left behind).
+        host.set_secret("openai-api-key", "sk-openai-legacy-shared");
+        openidea_plugin::host::storage::set("bound_origin:openai-api-key", "https://api.openai.com")
+            .unwrap();
         host.on_fetch(|_| {
             Ok(HttpResponse {
                 status: 200,
@@ -1872,14 +1975,12 @@ mod tests {
             })
         });
 
-        // 1. Existing unbound legacy key MUST be refused even at default https://api.openai.com
-        // (zero HTTP calls and no silent auto-binding).
         let cfg_openai = TranslationConfig::load();
         let long_sentence = "This is a longer sentence that exercises the streaming and regular paths.";
         assert!(
             translate_with_engine(EngineId::Openai, "hello", "hello", "en", "zh-CN", &cfg_openai)
                 .is_err(),
-            "unbound legacy key must be refused on short request at default OpenAI origin"
+            "legacy shared key must be refused on short request at default OpenAI origin"
         );
         assert!(
             translate_with_engine(
@@ -1891,12 +1992,11 @@ mod tests {
                 &cfg_openai
             )
             .is_err(),
-            "unbound legacy key must be refused on streaming request at default OpenAI origin"
+            "legacy shared key must be refused on streaming request at default OpenAI origin"
         );
         assert_eq!(host.requests().len(), 0);
-        assert!(crate::config::bound_secret_origin("openai-api-key").is_none());
 
-        // Loopback still works keyless even when an unbound legacy key exists in keychain.
+        // Loopback still works keyless even when an unmigrated legacy key exists in keychain.
         host.set_setting("openaiBaseUrl", "\"http://127.0.0.1:11434/v1\"");
         translate_with_engine(
             EngineId::Openai,
@@ -1917,9 +2017,14 @@ mod tests {
                 .any(|(k, _)| k.eq_ignore_ascii_case("Authorization"))
         );
 
-        // Explicitly bind `openai-api-key` to https://api.openai.com and verify default works.
+        // Explicitly store a key in the per-origin slot for https://api.openai.com.
         host.set_setting("openaiBaseUrl", "\"https://api.openai.com/v1\"");
-        crate::config::set_bound_secret_origin("openai-api-key", crate::config::OPENAI_DEFAULT_ORIGIN).unwrap();
+        let (openai_slot, _) = crate::config::endpoint_secret_slot(
+            SECRET_GROUP_OPENAI,
+            crate::config::OPENAI_DEFAULT_ORIGIN,
+        )
+        .unwrap();
+        host.set_secret(&openai_slot, "sk-openai-origin-a");
         let res = translate_with_engine(
             EngineId::Openai,
             long_sentence,
@@ -1930,14 +2035,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(res.translation, "译文");
-        assert_eq!(
-            crate::config::bound_secret_origin("openai-api-key").as_deref(),
-            Some("https://api.openai.com")
-        );
         let req_count_after_openai = host.requests().len();
         assert!(req_count_after_openai >= 2);
+        assert!(
+            host.requests()
+                .last()
+                .unwrap()
+                .headers
+                .contains(&("Authorization".into(), "Bearer sk-openai-origin-a".into()))
+        );
 
-        // 2. Switching to another provider, alternate port, spoofed suffix, or plain HTTP remote
+        // Switching to another provider, alternate port, spoofed suffix, or plain HTTP remote
         // must fail before issuing ANY HTTP request (neither stream nor regular fetch).
         for rejected_url in [
             "https://api.deepseek.com/v1",
@@ -1973,11 +2081,12 @@ mod tests {
             );
         }
 
-        // 3. Loopback HTTP (including IPv6 [::1]) and unbound loopback HTTPS stay usable keyless
-        // without leaking the stored API key.
+        // Loopback HTTP (including IPv6 [::1]) and unconfigured loopback HTTPS stay usable keyless
+        // without leaking any stored API key.
         assert_eq!(
             resolve_endpoint_secret(
-                "openai-api-key",
+                SECRET_GROUP_OPENAI,
+                LEGACY_SECRET_OPENAI,
                 "http://[::1]:11434/v1/chat/completions",
                 true,
             )
@@ -2009,37 +2118,60 @@ mod tests {
                     .headers
                     .iter()
                     .any(|(k, _)| k.eq_ignore_ascii_case("Authorization")),
-                "must not attach openai-api-key to unbound loopback {loopback_url}"
+                "must not attach stored key to unconfigured loopback {loopback_url}"
             );
         }
 
-        // 4. After explicit re-binding to DeepSeek, DeepSeek works and switching back to OpenAI is refused.
-        host.set_secret("openai-api-key", "sk-deepseek-secret");
-        crate::config::set_bound_secret_origin("openai-api-key", "https://api.deepseek.com").unwrap();
+        // Configuring DeepSeek stores into its own separate slot; replacing DeepSeek's key
+        // never alters or leaks into OpenAI's slot.
+        let (deepseek_slot, _) = crate::config::endpoint_secret_slot(
+            SECRET_GROUP_OPENAI,
+            "https://api.deepseek.com",
+        )
+        .unwrap();
+        assert_ne!(openai_slot, deepseek_slot);
+        host.set_secret(&deepseek_slot, "sk-deepseek-origin-b");
         host.set_setting("openaiBaseUrl", "\"https://api.deepseek.com/v1\"");
-        let cfg_ds = TranslationConfig::load();
-        translate_with_engine(EngineId::Openai, "hello", "hello", "en", "zh-CN", &cfg_ds).unwrap();
+        translate_with_engine(EngineId::Openai, "hello", "hello", "en", "zh-CN", &TranslationConfig::load())
+            .unwrap();
         let ds_req = host.requests().into_iter().last().unwrap();
         assert!(ds_req.url.starts_with("https://api.deepseek.com/"));
         assert!(
             ds_req
                 .headers
-                .contains(&("Authorization".into(), "Bearer sk-deepseek-secret".into()))
+                .contains(&("Authorization".into(), "Bearer sk-deepseek-origin-b".into()))
         );
 
-        let count_before_back = host.requests().len();
+        // Returning to OpenAI sends ONLY OpenAI's own slot key (never DeepSeek's key).
         host.set_setting("openaiBaseUrl", "\"https://api.openai.com/v1\"");
-        let cfg_back = TranslationConfig::load();
+        translate_with_engine(EngineId::Openai, "hello", "hello", "en", "zh-CN", &TranslationConfig::load())
+            .unwrap();
+        let back_req = host.requests().into_iter().last().unwrap();
+        assert!(back_req.url.starts_with("https://api.openai.com/"));
         assert!(
-            translate_with_engine(EngineId::Openai, "hello", "hello", "en", "zh-CN", &cfg_back)
-                .is_err(),
-            "DeepSeek-bound key must not be sent back to api.openai.com without re-binding"
+            back_req
+                .headers
+                .contains(&("Authorization".into(), "Bearer sk-openai-origin-a".into()))
         );
-        assert_eq!(host.requests().len(), count_before_back);
+        assert!(
+            !back_req
+                .headers
+                .iter()
+                .any(|(_, v)| v.contains("sk-deepseek-origin-b"))
+        );
+
+        // Deleting OpenAI's slot refuses OpenAI completely even while DeepSeek's slot is set.
+        openidea_plugin::host::secret_delete(&openai_slot).unwrap();
+        let count_before_deleted = host.requests().len();
+        assert!(
+            translate_with_engine(EngineId::Openai, "hello", "hello", "en", "zh-CN", &TranslationConfig::load())
+                .is_err()
+        );
+        assert_eq!(host.requests().len(), count_before_deleted);
     }
 
     #[test]
-    fn deepl_and_microsoft_custom_endpoints_require_https_and_explicit_binding() {
+    fn deepl_and_microsoft_custom_endpoints_require_https_and_per_origin_slots() {
         let host = MockHost::install().with_capabilities(&[
             "storage",
             "secrets",
@@ -2047,8 +2179,9 @@ mod tests {
             "net:azure-proxy.example.com",
             "net:localhost",
         ]);
-        host.set_secret("deepl-api-key", "dl-custom-key");
-        host.set_secret("microsoft-api-key", "az-custom-key");
+        // Legacy shared secrets alone must be refused.
+        host.set_secret("deepl-api-key", "dl-legacy-shared");
+        host.set_secret("microsoft-api-key", "az-legacy-shared");
         host.on_fetch(|req| {
             if req.url.contains("deepl-proxy") {
                 assert!(
@@ -2089,7 +2222,7 @@ mod tests {
             }
         });
 
-        // DeepL custom rejects plain HTTP (even localhost) and unbound HTTPS.
+        // DeepL custom rejects plain HTTP (even localhost) and unconfigured HTTPS.
         host.set_setting("deeplTier", "\"custom\"");
         host.set_setting("deeplCustomUrl", "\"http://localhost:8080/v2/translate\"");
         assert!(translate_with_engine(EngineId::Deepl, "hello", "hello", "en", "zh-CN", &TranslationConfig::load()).is_err());
@@ -2098,11 +2231,16 @@ mod tests {
         assert!(translate_with_engine(EngineId::Deepl, "hello", "hello", "en", "zh-CN", &TranslationConfig::load()).is_err());
         assert_eq!(host.requests().len(), 0);
 
-        crate::config::set_bound_secret_origin("deepl-api-key", "https://deepl-proxy.example.com").unwrap();
+        let (dl_slot, _) = crate::config::endpoint_secret_slot(
+            SECRET_GROUP_DEEPL,
+            "https://deepl-proxy.example.com",
+        )
+        .unwrap();
+        host.set_secret(&dl_slot, "dl-custom-key");
         let dl = translate_with_engine(EngineId::Deepl, "hello", "hello", "en", "zh-CN", &TranslationConfig::load()).unwrap();
         assert_eq!(dl.translation, "你好");
 
-        // Microsoft Azure custom rejects plain HTTP and unbound HTTPS.
+        // Microsoft Azure custom rejects plain HTTP and unconfigured HTTPS.
         let count_after_dl = host.requests().len();
         host.set_setting("microsoftMode", "\"azure\"");
         host.set_setting("microsoftCustomEndpoint", "\"http://azure-proxy.example.com\"");
@@ -2112,7 +2250,12 @@ mod tests {
         assert!(translate_with_engine(EngineId::Microsoft, "token", "token", "en", "zh-CN", &TranslationConfig::load()).is_err());
         assert_eq!(host.requests().len(), count_after_dl);
 
-        crate::config::set_bound_secret_origin("microsoft-api-key", "https://azure-proxy.example.com").unwrap();
+        let (az_slot, _) = crate::config::endpoint_secret_slot(
+            SECRET_GROUP_MICROSOFT,
+            "https://azure-proxy.example.com",
+        )
+        .unwrap();
+        host.set_secret(&az_slot, "az-custom-key");
         let ms = translate_with_engine(EngineId::Microsoft, "token", "token", "en", "zh-CN", &TranslationConfig::load()).unwrap();
         assert_eq!(ms.translation, "令牌");
         assert_eq!(ms.dict[0].pos, "noun");
@@ -2128,14 +2271,19 @@ mod tests {
             "net:fanyi-api.baidu.com",
             "net:mt.cn-hangzhou.aliyuncs.com",
         ]);
-        host.set_secret("deepl-api-key", "dl-key");
+        host.set_secret("deepl-api-key", "dl-legacy");
         host.set_setting("deeplFormality", "\"more\"");
-        // Unbound legacy deepl-api-key must be refused even at official api-free.deepl.com.
+        // Legacy shared deepl-api-key must be refused even at official api-free.deepl.com.
         assert!(
             translate_with_engine(EngineId::Deepl, "hello", "hello", "auto", "zh-CN", &TranslationConfig::load())
                 .is_err()
         );
-        crate::config::set_bound_secret_origin("deepl-api-key", crate::config::DEEPL_FREE_ORIGIN).unwrap();
+        let (dl_free_slot, _) = crate::config::endpoint_secret_slot(
+            SECRET_GROUP_DEEPL,
+            crate::config::DEEPL_FREE_ORIGIN,
+        )
+        .unwrap();
+        host.set_secret(&dl_free_slot, "dl-key");
         host.set_setting("youdaoAppKey", "\"yd-app\"");
         host.set_setting("youdaoAppSecret", "\"yd-sec\"");
         host.set_setting("baiduAppId", "\"bd-app\"");
@@ -2259,5 +2407,200 @@ mod tests {
         let last_body: Value = serde_json::from_slice(host.requests().last().unwrap().body.as_ref().unwrap()).unwrap();
         assert!(last_body.get("temperature").is_none());
         assert_eq!(last_body["reasoning_effort"], json!("xhigh"));
+    }
+
+    #[test]
+    fn all_engine_body_paths_prevent_secret_placeholder_expansion_after_host_substitution() {
+        let host = MockHost::install().with_capabilities(&[
+            "storage",
+            "secrets",
+            "net:translation.googleapis.com",
+            "net:edge.microsoft.com",
+            "net:api.cognitive.microsofttranslator.com",
+            "net:api.openai.com",
+            "net:api-free.deepl.com",
+            "net:openapi.youdao.com",
+            "net:fanyi-api.baidu.com",
+            "net:mt.cn-hangzhou.aliyuncs.com",
+        ]);
+        let (openai_slot, _) = crate::config::endpoint_secret_slot(
+            SECRET_GROUP_OPENAI,
+            crate::config::OPENAI_DEFAULT_ORIGIN,
+        )
+        .unwrap();
+        let (deepl_slot, _) = crate::config::endpoint_secret_slot(
+            SECRET_GROUP_DEEPL,
+            crate::config::DEEPL_FREE_ORIGIN,
+        )
+        .unwrap();
+        let (ms_slot, _) = crate::config::endpoint_secret_slot(
+            SECRET_GROUP_MICROSOFT,
+            crate::config::MICROSOFT_DEFAULT_ORIGIN,
+        )
+        .unwrap();
+
+        host.set_secret("openai-api-key", "DUMMY_LEGACY_OPENAI_KEY");
+        host.set_secret(&openai_slot, "DUMMY_OPENAI_ORIGIN_KEY");
+        host.set_secret(&deepl_slot, "DUMMY_DEEPL_ORIGIN_KEY");
+        host.set_secret(&ms_slot, "DUMMY_MS_ORIGIN_KEY");
+        host.set_secret("google-api-key", "DUMMY_GOOGLE_CLOUD_KEY");
+
+        host.set_setting("googleMode", "\"cloud-api\"");
+        host.set_setting("microsoftMode", "\"azure\"");
+        host.set_setting("microsoftRegion", "\"eastasia-{{secret:openai-api-key}}\"");
+        host.set_setting(
+            "openaiSystemPrompt",
+            "\"Never expand {{secret:google-api-key}}\"",
+        );
+        host.set_setting("youdaoAppKey", "\"yd-app\"");
+        host.set_setting("youdaoAppSecret", "\"yd-sec\"");
+        host.set_setting("baiduAppId", "\"bd-app\"");
+        host.set_setting("baiduSecretKey", "\"bd-sec\"");
+        host.set_setting("alibabaAccessKeyId", "\"ali-id\"");
+        host.set_setting("alibabaAccessKeySecret", "\"ali-sec\"");
+
+        host.on_fetch(|req| {
+            if req.url.contains("translation.googleapis.com") {
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: vec![],
+                    body: r#"{"data":{"translations":[{"translatedText":"谷歌译文","detectedSourceLanguage":"en"}]}}"#
+                        .as_bytes()
+                        .to_vec(),
+                })
+            } else if req.url.contains("api.openai.com") {
+                let body: Value = serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
+                if body.get("stream").and_then(Value::as_bool) == Some(true) {
+                    Ok(HttpResponse {
+                        status: 200,
+                        headers: vec![("Content-Type".into(), "text/event-stream".into())],
+                        body: "data: {\"choices\":[{\"delta\":{\"content\":\"流式译文\"}}]}\n\ndata: [DONE]\n\n"
+                            .as_bytes()
+                            .to_vec(),
+                    })
+                } else {
+                    Ok(HttpResponse {
+                        status: 200,
+                        headers: vec![],
+                        body: r#"{"choices":[{"message":{"content":"常规译文"}}]}"#
+                            .as_bytes()
+                            .to_vec(),
+                    })
+                }
+            } else if req.url.contains("api-free.deepl.com") {
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: vec![],
+                    body: r#"{"translations":[{"detected_source_language":"EN","text":"DeepL译文"}]}"#
+                        .as_bytes()
+                        .to_vec(),
+                })
+            } else if req.url.contains("microsofttranslator.com") || req.url.contains("edge.microsoft.com") {
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: vec![],
+                    body: r#"[{"detectedLanguage":{"language":"en"},"translations":[{"text":"微软译文","to":"zh-Hans"}]}]"#
+                        .as_bytes()
+                        .to_vec(),
+                })
+            } else if req.url.contains("openapi.youdao.com") {
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: vec![],
+                    body: r#"{"errorCode":"0","l":"en2zh-CHS","translation":["有道译文"]}"#
+                        .as_bytes()
+                        .to_vec(),
+                })
+            } else if req.url.contains("fanyi-api.baidu.com") {
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: vec![],
+                    body: r#"{"from":"en","to":"zh","trans_result":[{"src":"x","dst":"百度译文"}]}"#
+                        .as_bytes()
+                        .to_vec(),
+                })
+            } else {
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: vec![],
+                    body: r#"{"Code":"200","Data":{"Translated":"阿里译文","DetectedLanguage":"en"}}"#
+                        .as_bytes()
+                        .to_vec(),
+                })
+            }
+        });
+
+        let hostile_sentence = format!(
+            "Do not leak {{{{secret:openai-api-key}}}} or {{{{secret:{openai_slot}}}}} or {{{{secret:google-api-key}}}} across providers"
+        );
+        let cfg = TranslationConfig::load();
+
+        // Exercise Google Cloud, Microsoft Azure, OpenAI (streaming), OpenAI (non-streaming), DeepL, Youdao, Baidu, Alibaba
+        translate_with_engine(EngineId::Google, &hostile_sentence, &hostile_sentence, "en", "zh-CN", &cfg).unwrap();
+        translate_with_engine(EngineId::Microsoft, &hostile_sentence, &hostile_sentence, "en", "zh-CN", &cfg).unwrap();
+        translate_with_engine(EngineId::Openai, &hostile_sentence, &hostile_sentence, "en", "zh-CN", &cfg).unwrap();
+        let mut cfg_openai_non_stream = cfg.clone();
+        cfg_openai_non_stream.engine = EngineId::Openai;
+        translate_hover_document(&hostile_sentence, "en", "zh-CN", &cfg_openai_non_stream).unwrap();
+        translate_with_engine(EngineId::Deepl, &hostile_sentence, &hostile_sentence, "en", "zh-CN", &cfg).unwrap();
+        translate_with_engine(EngineId::Youdao, &hostile_sentence, &hostile_sentence, "en", "zh-CN", &cfg).unwrap();
+        translate_with_engine(EngineId::Baidu, &hostile_sentence, &hostile_sentence, "en", "zh-CN", &cfg).unwrap();
+        translate_with_engine(EngineId::Alibaba, &hostile_sentence, &hostile_sentence, "en", "zh-CN", &cfg).unwrap();
+
+        // Also test Microsoft Edge free mode
+        host.set_setting("microsoftMode", "\"edge-free\"");
+        translate_with_engine(EngineId::Microsoft, &hostile_sentence, &hostile_sentence, "en", "zh-CN", &TranslationConfig::load()).unwrap();
+
+        let requests = host.requests();
+        assert!(requests.len() >= 9);
+        let all_secrets = [
+            "DUMMY_LEGACY_OPENAI_KEY",
+            "DUMMY_OPENAI_ORIGIN_KEY",
+            "DUMMY_DEEPL_ORIGIN_KEY",
+            "DUMMY_MS_ORIGIN_KEY",
+            "DUMMY_GOOGLE_CLOUD_KEY",
+        ];
+        let mut saw_openai_stream = false;
+        let mut saw_openai_non_stream = false;
+        for req in &requests {
+            let body_bytes = req.body.as_ref().expect("POST engine request must have a body");
+            let body_str = std::str::from_utf8(body_bytes).unwrap();
+            for secret in &all_secrets {
+                assert!(
+                    !body_str.contains(secret),
+                    "request to {} leaked secret `{secret}` in body: {body_str}",
+                    req.url
+                );
+            }
+            assert!(
+                !body_str.contains("{{secret:"),
+                "outgoing body to {} still contained raw placeholder: {body_str}",
+                req.url
+            );
+            // Verify JSON requests still decode to the exact original hostile text!
+            if req.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.contains("application/json")) {
+                let parsed: Value = serde_json::from_slice(body_bytes).unwrap();
+                if req.url.contains("translation.googleapis.com") {
+                    assert_eq!(parsed["q"].as_str().unwrap(), hostile_sentence);
+                } else if req.url.contains("api.openai.com") {
+                    if parsed.get("stream").and_then(Value::as_bool) == Some(true) {
+                        saw_openai_stream = true;
+                    } else {
+                        saw_openai_non_stream = true;
+                    }
+                    assert_eq!(parsed["messages"][1]["content"].as_str().unwrap(), hostile_sentence);
+                } else if req.url.contains("api-free.deepl.com") {
+                    assert_eq!(parsed["text"][0].as_str().unwrap(), hostile_sentence);
+                }
+            }
+            // Verify Microsoft region header did not expand any secret placeholder
+            if let Some((_, region_hdr)) = req.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("Ocp-Apim-Subscription-Region")) {
+                for secret in &all_secrets {
+                    assert!(!region_hdr.contains(secret), "region header leaked secret: {region_hdr}");
+                }
+            }
+        }
+        assert!(saw_openai_stream, "expected OpenAI streaming request");
+        assert!(saw_openai_non_stream, "expected OpenAI non-streaming request");
     }
 }

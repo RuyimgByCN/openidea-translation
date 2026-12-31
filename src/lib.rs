@@ -620,35 +620,37 @@ impl TranslationPlugin {
         );
     }
 
-    fn notify_binding_required(
+    fn notify_endpoint_key_setup_required(
         &mut self,
+        target_id: &'static str,
         secret_name: &str,
         target_origin: &str,
-        bound_origin: Option<&str>,
+        legacy_secret_present: bool,
+        legacy_secret_name: &str,
         cfg: &TranslationConfig,
     ) {
-        self.pending_binding_target = Some(secret_name.to_owned());
+        self.pending_binding_target = Some(target_id.to_owned());
         let zh = cfg.is_zh();
         let title = if zh {
-            "API 密钥尚未绑定到当前端点"
+            "需要为当前端点配置独立 API 密钥"
         } else {
-            "API Key Binding Required"
+            "Endpoint API Key Setup Required"
         };
-        let body = match (zh, bound_origin) {
-            (true, Some(prev)) => format!(
-                "密钥 `{secret_name}` 当前绑定到 `{prev}`，不会发送到 `{target_origin}`。确认该密钥属于新端点后，请点击下方按钮绑定。"
+        let body = match (zh, legacy_secret_present) {
+            (true, true) => format!(
+                "端点 `{target_origin}` 需要独立密钥槽 `{secret_name}`。旧共享密钥 `{legacy_secret_name}` 不再跨来源复用；请点击下方按钮为 `{target_origin}` 显式配置 API 密钥。"
             ),
-            (true, None) => format!(
-                "密钥 `{secret_name}` 尚未绑定到端点 `{target_origin}`。确认该密钥属于此端点后，请点击下方按钮绑定。"
+            (true, false) => format!(
+                "端点 `{target_origin}` 尚未在独立密钥槽 `{secret_name}` 中配置 API 密钥。点击下方按钮为该端点保存密钥。"
             ),
-            (false, Some(prev)) => format!(
-                "Secret `{secret_name}` is bound to `{prev}` and will not be sent to `{target_origin}`. Confirm it belongs to this endpoint before binding."
+            (false, true) => format!(
+                "Endpoint `{target_origin}` requires its own secret slot `{secret_name}`. Legacy shared secret `{legacy_secret_name}` is no longer reused across origins; click below to explicitly configure a key for `{target_origin}`."
             ),
-            (false, None) => format!(
-                "Secret `{secret_name}` is not bound to endpoint `{target_origin}`. Confirm it belongs to this endpoint before binding."
+            (false, false) => format!(
+                "Endpoint `{target_origin}` has no API key configured in slot `{secret_name}`. Click below to configure an API key for this origin."
             ),
         };
-        let label = if zh { "绑定密钥..." } else { "Bind API Key..." };
+        let label = if zh { "配置端点密钥..." } else { "Configure API Key..." };
         let _ = host::notify_with_actions(
             NotificationLevel::Warning,
             title,
@@ -658,24 +660,27 @@ impl TranslationPlugin {
     }
 
     fn maybe_notify_binding_for_engine(&mut self, engine: EngineId, cfg: &TranslationConfig) {
-        let check = match engine {
-            EngineId::Openai => Some(cfg.inspect_openai_secret()),
-            EngineId::Deepl => Some(cfg.inspect_deepl_secret()),
+        let (target_id, check) = match engine {
+            EngineId::Openai => ("openai", Some(cfg.inspect_openai_secret())),
+            EngineId::Deepl => ("deepl", Some(cfg.inspect_deepl_secret())),
             EngineId::Microsoft if cfg.microsoft_mode == "azure" => {
-                Some(cfg.inspect_microsoft_azure_secret())
+                ("microsoft", Some(cfg.inspect_microsoft_azure_secret()))
             }
-            _ => None,
+            _ => ("", None),
         };
-        if let Some(EndpointSecretCheck::NeedsBinding {
+        if let Some(EndpointSecretCheck::MissingSecret {
             secret_name,
-            target_origin,
-            bound_origin,
+            origin,
+            legacy_secret_present,
+            legacy_secret_name,
         }) = check
         {
-            self.notify_binding_required(
-                secret_name,
-                &target_origin,
-                bound_origin.as_deref(),
+            self.notify_endpoint_key_setup_required(
+                target_id,
+                &secret_name,
+                &origin,
+                legacy_secret_present,
+                legacy_secret_name,
                 cfg,
             );
         }
@@ -683,16 +688,19 @@ impl TranslationPlugin {
 
     fn maybe_notify_binding_for_tts(&mut self, cfg: &TranslationConfig) {
         if cfg.tts_engine == TtsEngineId::Openai
-            && let EndpointSecretCheck::NeedsBinding {
+            && let EndpointSecretCheck::MissingSecret {
                 secret_name,
-                target_origin,
-                bound_origin,
+                origin,
+                legacy_secret_present,
+                legacy_secret_name,
             } = cfg.inspect_openai_tts_secret()
         {
-            self.notify_binding_required(
-                secret_name,
-                &target_origin,
-                bound_origin.as_deref(),
+            self.notify_endpoint_key_setup_required(
+                "openai-tts",
+                &secret_name,
+                &origin,
+                legacy_secret_present,
+                legacy_secret_name,
                 cfg,
             );
         }
@@ -708,55 +716,48 @@ impl TranslationPlugin {
         let targets = cfg.binding_targets();
         let explicit_arg = arg.map(str::trim).filter(|s| !s.is_empty());
 
+        let target_missing = |t: &config::EndpointBindingTarget| {
+            let check = match t.id {
+                "openai-tts" => cfg.inspect_openai_tts_secret(),
+                _ => config::inspect_endpoint_secret(
+                    t.secret_group,
+                    t.legacy_secret_name,
+                    &t.url,
+                    t.allow_keyless_loopback,
+                ),
+            };
+            matches!(check, EndpointSecretCheck::MissingSecret { .. })
+        };
+
         let chosen = if let Some(raw) = explicit_arg {
             let lower = raw.to_ascii_lowercase();
-            if lower == "openai-tts-api-key" {
-                let mut t = targets
-                    .into_iter()
-                    .find(|t| t.id == "openai-tts")
-                    .ok_or_else(|| Error::Invalid("OpenAI TTS target unavailable".into()))?;
-                t.secret_name = "openai-tts-api-key";
-                t
-            } else {
-                targets
-                    .into_iter()
-                    .find(|t| t.id == lower || t.secret_name == lower)
-                    .ok_or_else(|| {
-                        Error::Invalid(format!(
-                            "Unknown endpoint key target `{raw}` (expected openai, openai-tts, deepl, or microsoft)"
-                        ))
-                    })?
-            }
-        } else if let Some(pending_secret) = self.pending_binding_target.clone() {
+            let mapped = match lower.as_str() {
+                "openai" | "openai-key" | "openai-api-key" => Some("openai"),
+                "openai-tts" | "openai-tts-key" | "openai-tts-api-key" => Some("openai-tts"),
+                "deepl" | "deepl-key" | "deepl-api-key" => Some("deepl"),
+                "microsoft" | "microsoft-key" | "microsoft-api-key" => Some("microsoft"),
+                _ => None,
+            };
+            let target_id = mapped.ok_or_else(|| {
+                Error::Invalid(format!(
+                    "Unknown endpoint key target `{raw}` (expected openai, openai-tts, deepl, or microsoft)"
+                ))
+            })?;
+            targets
+                .into_iter()
+                .find(|t| t.id == target_id)
+                .ok_or_else(|| Error::Invalid("No endpoint key target available".into()))?
+        } else if let Some(pending_id) = self.pending_binding_target.clone() {
             targets
                 .iter()
-                .find(|t| {
-                    t.secret_name == pending_secret
-                        && matches!(
-                            config::inspect_endpoint_secret(
-                                t.secret_name,
-                                &t.url,
-                                t.allow_keyless_loopback,
-                            ),
-                            EndpointSecretCheck::NeedsBinding { .. }
-                        )
-                })
-                .or_else(|| targets.iter().find(|t| t.secret_name == pending_secret))
+                .find(|t| t.id == pending_id && target_missing(t))
+                .or_else(|| targets.iter().find(|t| t.id == pending_id))
                 .cloned()
                 .ok_or_else(|| Error::Invalid("No endpoint key target available".into()))?
         } else {
             let needing: Vec<_> = targets
                 .iter()
-                .filter(|t| {
-                    matches!(
-                        config::inspect_endpoint_secret(
-                            t.secret_name,
-                            &t.url,
-                            t.allow_keyless_loopback,
-                        ),
-                        EndpointSecretCheck::NeedsBinding { .. }
-                    )
-                })
+                .filter(|t| target_missing(t))
                 .cloned()
                 .collect();
             let active_id = match cfg.engine {
@@ -778,13 +779,13 @@ impl TranslationPlugin {
                         .iter()
                         .map(|t| {
                             PickItem::new(t.id, if zh { t.label_zh } else { t.label_en })
-                                .description(&format!("{} -> {}", t.secret_name, t.url))
+                                .description(&format!("{} -> {}", t.secret_group, t.url))
                         })
                         .collect();
                     let title = if zh {
-                        "选择要绑定密钥的端点"
+                        "选择要配置密钥的端点"
                     } else {
-                        "Select Endpoint to Bind API Key"
+                        "Select Endpoint to Configure API Key"
                     };
                     let Some(picked) = self.pick_near_caret(title, Some(ctx), &items)? else {
                         return Ok(None);
@@ -824,84 +825,141 @@ impl TranslationPlugin {
             }
             return Err(Error::Invalid(if zh {
                 format!(
-                    "端点 `{}` 必须使用 HTTPS 才能绑定并发送凭据 `{}`。",
-                    parsed.origin, chosen.secret_name
+                    "端点 `{}` 必须使用 HTTPS 才能保存并发送凭据（密钥组 `{}`）。",
+                    parsed.origin, chosen.secret_group
                 )
             } else {
                 format!(
-                    "Endpoint `{}` must use HTTPS before binding credential `{}`.",
-                    parsed.origin, chosen.secret_name
+                    "Endpoint `{}` must use HTTPS before storing credentials in `{}`.",
+                    parsed.origin, chosen.secret_group
                 )
             }));
         }
 
-        if !host::secret_is_set(chosen.secret_name) {
+        let (slot_name, _) = config::endpoint_secret_slot(chosen.secret_group, &chosen.url)?;
+        let already_set = host::secret_is_set(&slot_name);
+        if already_set {
+            let items = vec![
+                PickItem::new(
+                    "set",
+                    if zh {
+                        "更新 / 替换该端点的 API 密钥"
+                    } else {
+                        "Set / Replace API Key for This Origin"
+                    },
+                )
+                .description(&format!("{} ({slot_name})", parsed.origin)),
+                PickItem::new(
+                    "remove",
+                    if zh {
+                        "移除该端点的已保存密钥"
+                    } else {
+                        "Remove Saved API Key for This Origin"
+                    },
+                )
+                .description(&slot_name),
+            ];
+            let title = if zh {
+                format!("管理端点密钥 — {}", parsed.origin)
+            } else {
+                format!("Manage Endpoint API Key — {}", parsed.origin)
+            };
+            let Some(action) = self.pick_near_caret(&title, Some(ctx), &items)? else {
+                return Ok(Some(if zh {
+                    "已取消：端点密钥未更改。".into()
+                } else {
+                    "Cancelled — endpoint API key unchanged.".into()
+                }));
+            };
+            if action == "remove" {
+                let confirm_title = if zh {
+                    "确认移除该端点的 API 密钥？"
+                } else {
+                    "Remove Endpoint API Key?"
+                };
+                let confirm_body = if zh {
+                    format!("将从系统钥匙串中移除 `{slot_name}`（对应来源 `{}`）。", parsed.origin)
+                } else {
+                    format!("This removes `{slot_name}` for origin `{}` from your keychain.", parsed.origin)
+                };
+                if !host::confirm(confirm_title, &confirm_body)? {
+                    return Ok(Some(if zh {
+                        "已取消：端点密钥未更改。".into()
+                    } else {
+                        "Cancelled — endpoint API key unchanged.".into()
+                    }));
+                }
+                host::secret_delete(&slot_name)?;
+                self.pending_binding_target = None;
+                let updated = TranslationConfig::load();
+                refresh_status_menu(&updated);
+                self.post_config_only(&updated);
+                return Ok(Some(if zh {
+                    format!("已移除 `{}` 的端点密钥（`{slot_name}`）。", parsed.origin)
+                } else {
+                    format!("Removed endpoint API key `{slot_name}` for `{}`.", parsed.origin)
+                }));
+            }
+        }
+
+        let legacy_present = host::secret_is_set(chosen.legacy_secret_name);
+        let prompt = match (zh, legacy_present) {
+            (true, true) => format!(
+                "输入 `{}` 的 API 密钥（独立保存到钥匙串槽位 `{slot_name}`；旧共享密钥 `{}` 不会自动迁移，且此密钥仅发送到 `{}`）",
+                parsed.origin, chosen.legacy_secret_name, parsed.origin
+            ),
+            (true, false) => format!(
+                "输入 `{}` 的 API 密钥（将独立保存到钥匙串槽位 `{slot_name}`，仅发送到该 HTTPS 来源）",
+                parsed.origin
+            ),
+            (false, true) => format!(
+                "Enter API key for `{}` (stored in isolated keychain slot `{slot_name}`; legacy shared `{}` is not reused and this key is sent only to `{}`)",
+                parsed.origin, chosen.legacy_secret_name, parsed.origin
+            ),
+            (false, false) => format!(
+                "Enter API key for `{}` (stored in isolated keychain slot `{slot_name}` and sent only to this HTTPS origin)",
+                parsed.origin
+            ),
+        };
+        let Some(raw_key) = host::input(&prompt, None)? else {
+            return Ok(Some(if zh {
+                "已取消：端点密钥未更改。".into()
+            } else {
+                "Cancelled — endpoint API key unchanged.".into()
+            }));
+        };
+        let trimmed_key = raw_key.trim();
+        if trimmed_key.is_empty() {
             return Err(Error::Invalid(if zh {
-                format!(
-                    "尚未在 设置 -> 插件 -> Secrets 中配置密钥 `{}`。",
-                    chosen.secret_name
-                )
+                "API 密钥不能为空。".into()
             } else {
-                format!(
-                    "Secret `{}` is not configured yet in Settings -> Plugins -> Secrets.",
-                    chosen.secret_name
-                )
+                "API key cannot be empty.".into()
+            }));
+        }
+        if trimmed_key.contains('\r') || trimmed_key.contains('\n') || trimmed_key.contains('\0') {
+            return Err(Error::Invalid(if zh {
+                "API 密钥包含非法换行或控制字符。".into()
+            } else {
+                "API key contains invalid newline or control characters.".into()
+            }));
+        }
+        if trimmed_key.contains("{{secret:") {
+            return Err(Error::Invalid(if zh {
+                "API 密钥不能包含保留占位符 `{{secret:`。".into()
+            } else {
+                "API key must not contain reserved placeholder `{{secret:`.".into()
             }));
         }
 
-        let prev = config::bound_secret_origin(chosen.secret_name);
-        if prev.as_deref() == Some(parsed.origin.as_str()) {
-            self.pending_binding_target = None;
-            return Ok(Some(if zh {
-                format!("密钥 `{}` 已绑定到 `{}`。", chosen.secret_name, parsed.origin)
-            } else {
-                format!(
-                    "Secret `{}` is already bound to `{}`.",
-                    chosen.secret_name, parsed.origin
-                )
-            }));
-        }
-
-        let title = if zh {
-            "确认将 API 密钥绑定到端点？"
-        } else {
-            "Bind API Key to Endpoint?"
-        };
-        let body = match (zh, prev.as_deref()) {
-            (true, Some(old)) => format!(
-                "密钥：{}\n原绑定来源：{old}\n新绑定来源：{}\n\n仅当您确认钥匙串中的 `{}` 确实属于 `{}` 时再确认，否则会把旧服务商的密钥泄露给新端点。",
-                chosen.secret_name, parsed.origin, chosen.secret_name, parsed.origin
-            ),
-            (true, None) => format!(
-                "密钥：{}\n原绑定来源：无（未绑定）\n新绑定来源：{}\n\n仅当您确认钥匙串中的 `{}` 确实属于 `{}`（而非其他服务商的密钥）时再确认。",
-                chosen.secret_name, parsed.origin, chosen.secret_name, parsed.origin
-            ),
-            (false, Some(old)) => format!(
-                "Secret: {}\nPreviously bound origin: {old}\nNew target origin: {}\n\nConfirm ONLY if `{}` in your keychain belongs to `{}`; otherwise your previous provider's key would be sent to the new host.",
-                chosen.secret_name, parsed.origin, chosen.secret_name, parsed.origin
-            ),
-            (false, None) => format!(
-                "Secret: {}\nPreviously bound origin: none\nNew target origin: {}\n\nConfirm ONLY if `{}` in your keychain belongs to `{}` (not another provider).",
-                chosen.secret_name, parsed.origin, chosen.secret_name, parsed.origin
-            ),
-        };
-        if !host::confirm(title, &body)? {
-            return Ok(Some(if zh {
-                "已取消：密钥绑定未更改。".into()
-            } else {
-                "Cancelled — API key binding unchanged.".into()
-            }));
-        }
-
-        let bound = config::set_bound_secret_origin(chosen.secret_name, &parsed.origin)?;
+        host::secret_set(&slot_name, trimmed_key)?;
         self.pending_binding_target = None;
         let updated = TranslationConfig::load();
         refresh_status_menu(&updated);
         self.post_config_only(&updated);
         Ok(Some(if zh {
-            format!("已将密钥 `{}` 绑定到 `{bound}`。", chosen.secret_name)
+            format!("已为 `{}` 保存独立端点密钥（槽位 `{slot_name}`）。", parsed.origin)
         } else {
-            format!("Bound `{}` to `{bound}`.", chosen.secret_name)
+            format!("Saved isolated endpoint API key for `{}` (slot `{slot_name}`).", parsed.origin)
         }))
     }
 
@@ -2211,11 +2269,11 @@ pub fn refresh_status_menu(cfg: &TranslationConfig) {
         }
         _ => None,
     };
-    let needs_binding = matches!(
+    let needs_endpoint_key = matches!(
         active_secret_check,
-        Some(EndpointSecretCheck::NeedsBinding { .. })
+        Some(EndpointSecretCheck::MissingSecret { .. })
     );
-    let needs_setup = if needs_binding {
+    let needs_setup = if needs_endpoint_key {
         false
     } else if let Some(check) = &active_secret_check {
         !check.is_ready()
@@ -2237,13 +2295,13 @@ pub fn refresh_status_menu(cfg: &TranslationConfig) {
             _ => false,
         }
     };
-    if needs_binding {
+    if needs_endpoint_key {
         menu.push(StatusMenuEntry::Separator);
         menu.push(StatusMenuEntry::action(
             if zh {
-                "绑定 API 密钥到当前端点..."
+                "配置当前端点 API 密钥..."
             } else {
-                "Bind API Key to Current Endpoint..."
+                "Configure API Key for Current Endpoint..."
             },
             "bind-endpoint-key",
         ));
@@ -5170,10 +5228,15 @@ mod tests {
     fn webview_denied_host_notifies_and_retries_via_command() {
         let host = setup_host();
         host.set_setting("openaiBaseUrl", "\"https://api.deepseek.com/v1\"");
-        host.set_secret("openai-api-key", "sk-ds");
+        let (ds_slot, _) = config::endpoint_secret_slot(
+            config::SECRET_GROUP_OPENAI,
+            "https://api.deepseek.com",
+        )
+        .unwrap();
+        host.declare_secret(&ds_slot);
         let mut plugin = TranslationPlugin::default();
-        // Explicitly bind `openai-api-key` to custom origin `https://api.deepseek.com` first.
-        host.answer_next_prompt(Some(&[]));
+        // Configure per-origin secret slot for `https://api.deepseek.com` via command.
+        host.answer_next_prompt(Some(&["sk-ds"]));
         plugin
             .run_command("bind-endpoint-key", &host.invocation(), Some("openai"))
             .unwrap();
@@ -5197,8 +5260,8 @@ mod tests {
             "net:api.deepseek.com",
         ]);
         host2.set_setting("openaiBaseUrl", "\"https://api.deepseek.com/v1\"");
-        host2.set_secret("openai-api-key", "sk-ds");
-        host2.answer_next_prompt(Some(&[]));
+        host2.declare_secret(&ds_slot);
+        host2.answer_next_prompt(Some(&["sk-ds"]));
         plugin
             .run_command("bind-endpoint-key", &host2.invocation(), Some("openai"))
             .unwrap();
@@ -5604,10 +5667,17 @@ mod tests {
         );
         assert_eq!(crate::engines::parse_openai_sse_delta("{}"), None);
 
-        // Setup needed shortcut in status menu when DeepL lacks secret
+        // Setup shortcut in status menu when DeepL lacks per-origin key (configure key) and Youdao lacks settings (open-settings)
         host.set_setting("engine", r#""deepl""#);
         let deepl_cfg = TranslationConfig::load();
         refresh_status_menu(&deepl_cfg);
+        assert!(host
+            .status_menu(STATUS_ID)
+            .iter()
+            .any(|entry| matches!(entry, StatusMenuEntry::Action { command, .. } if command == "bind-endpoint-key")));
+        host.set_setting("engine", r#""youdao""#);
+        let youdao_cfg = TranslationConfig::load();
+        refresh_status_menu(&youdao_cfg);
         assert!(host
             .status_menu(STATUS_ID)
             .iter()
@@ -6346,8 +6416,14 @@ mod tests {
             })
         });
 
+        let (ds_slot, _) = config::endpoint_secret_slot(
+            config::SECRET_GROUP_OPENAI,
+            "https://api.deepseek.com",
+        )
+        .unwrap();
+        host.declare_secret(&ds_slot);
         let mut plugin = TranslationPlugin::default();
-        // Unbound custom endpoint reports unconfigured in snapshot and refuses without network fetch.
+        // Unconfigured custom endpoint reports unconfigured in snapshot and refuses without network fetch.
         let snap_before = TranslationConfig::load().snapshot();
         assert!(
             !snap_before
@@ -6368,21 +6444,21 @@ mod tests {
                 &host.invocation(),
             )
             .unwrap();
-        assert_eq!(host.requests().len(), 0, "unbound endpoint must not issue HTTP requests");
+        assert_eq!(host.requests().len(), 0, "unconfigured endpoint must not issue HTTP requests");
         let notifs = host.notifications_with_actions();
         assert_eq!(notifs.len(), 1);
         assert_eq!(notifs[0].actions[0].command, "bind-endpoint-key");
 
-        // Cancelling host::confirm leaves binding untouched.
+        // Cancelling host::input leaves slot unset.
         host.answer_next_prompt(None);
         let cancel_msg = plugin
             .run_command("bind-endpoint-key", &host.invocation(), None)
             .unwrap()
             .unwrap();
         assert!(cancel_msg.contains("Cancelled"));
-        assert!(config::bound_secret_origin("openai-api-key").is_none());
+        assert!(!host::secret_is_set(&ds_slot));
 
-        // Plain HTTP endpoints cannot be bound.
+        // Plain HTTP endpoints cannot store credentials.
         host.set_setting("openaiBaseUrl", "\"http://api.deepseek.com/v1\"");
         assert!(
             plugin
@@ -6396,18 +6472,16 @@ mod tests {
                 .is_err()
         );
 
-        // Confirming bind-endpoint-key on HTTPS persists binding and enables requests.
+        // Entering a key via bind-endpoint-key stores it in the per-origin slot and enables requests.
         host.set_setting("openaiBaseUrl", "\"https://api.deepseek.com/v1\"");
-        host.answer_next_prompt(Some(&[]));
+        host.answer_next_prompt(Some(&["sk-provider-key"]));
         let ok_msg = plugin
             .run_command("bind-endpoint-key", &host.invocation(), None)
             .unwrap()
             .unwrap();
         assert!(ok_msg.contains("https://api.deepseek.com"));
-        assert_eq!(
-            config::bound_secret_origin("openai-api-key").as_deref(),
-            Some("https://api.deepseek.com")
-        );
+        assert!(!ok_msg.contains("sk-provider-key"), "confirmation must never echo secret");
+        assert!(host::secret_is_set(&ds_slot));
 
         let snap_after = TranslationConfig::load().snapshot();
         assert!(
@@ -6434,7 +6508,7 @@ mod tests {
     }
 
     #[test]
-    fn unbound_legacy_key_requires_explicit_confirm_even_at_default_openai_endpoint() {
+    fn legacy_shared_key_requires_explicit_per_origin_setup_even_at_default_openai_endpoint() {
         let host = MockHost::install().with_capabilities(&[
             "storage",
             "secrets",
@@ -6442,16 +6516,24 @@ mod tests {
             "clipboard.read",
             "net:api.openai.com",
         ]);
-        // Simulate upgrading from 0.5.0: an existing openai-api-key exists with NO bound_origin,
-        // and openaiBaseUrl is at the default official endpoint https://api.openai.com/v1.
+        let (openai_slot, _) = config::endpoint_secret_slot(
+            config::SECRET_GROUP_OPENAI,
+            config::OPENAI_DEFAULT_ORIGIN,
+        )
+        .unwrap();
+        host.declare_secret(&openai_slot);
+        // Simulate upgrading from 0.5.4: an existing shared `openai-api-key` and old `bound_origin`
+        // exist, and openaiBaseUrl is at the default official endpoint https://api.openai.com/v1.
         host.set_setting("engine", "\"openai\"");
         host.set_secret("openai-api-key", "sk-legacy-third-party-key");
+        openidea_plugin::host::storage::set("bound_origin:openai-api-key", "https://api.openai.com")
+            .unwrap();
         host.set_clipboard(Some("cache"), None);
         host.on_fetch(|req| {
             assert!(req.url.starts_with("https://api.openai.com/"));
             assert!(
                 req.headers
-                    .contains(&("Authorization".into(), "Bearer sk-legacy-third-party-key".into()))
+                    .contains(&("Authorization".into(), "Bearer sk-explicit-openai-key".into()))
             );
             Ok(HttpResponse {
                 status: 200,
@@ -6461,7 +6543,7 @@ mod tests {
         });
 
         let mut plugin = TranslationPlugin::default();
-        // Snapshot reports OpenAI unconfigured until explicitly bound.
+        // Snapshot reports OpenAI unconfigured until its per-origin slot is explicitly set.
         assert!(
             !TranslationConfig::load()
                 .snapshot()
@@ -6472,21 +6554,21 @@ mod tests {
                 .configured
         );
 
-        // Command path must refuse without sending any request or silently auto-binding.
+        // Command path must refuse without sending any request or reusing legacy key.
         assert!(
             plugin
                 .run_command("translate-clipboard", &host.invocation(), None)
                 .is_err()
         );
         assert_eq!(host.requests().len(), 0);
-        assert!(config::bound_secret_origin("openai-api-key").is_none());
+        assert!(!host::secret_is_set(&openai_slot));
         assert_eq!(host.notifications_with_actions().len(), 1);
         assert_eq!(
             host.notifications_with_actions()[0].actions[0].command,
             "bind-endpoint-key"
         );
 
-        // WebView path also refuses without sending any request or auto-binding.
+        // WebView path also refuses without sending any request.
         plugin
             .handle(
                 VIEW,
@@ -6498,14 +6580,14 @@ mod tests {
             )
             .unwrap();
         assert_eq!(host.requests().len(), 0);
-        assert!(config::bound_secret_origin("openai-api-key").is_none());
+        assert!(!host::secret_is_set(&openai_slot));
 
-        // Cancelling confirmation leaves the legacy key unbound and refused.
+        // Cancelling input leaves the per-origin slot unset and refused.
         host.answer_next_prompt(None);
         plugin
             .run_command("bind-endpoint-key", &host.invocation(), None)
             .unwrap();
-        assert!(config::bound_secret_origin("openai-api-key").is_none());
+        assert!(!host::secret_is_set(&openai_slot));
         assert!(
             plugin
                 .run_command("translate-clipboard", &host.invocation(), None)
@@ -6513,22 +6595,190 @@ mod tests {
         );
         assert_eq!(host.requests().len(), 0);
 
-        // Only after explicit confirmation does the default official endpoint bind and send the key.
-        host.answer_next_prompt(Some(&[]));
+        // Only after explicit per-origin setup does the default endpoint send its own key.
+        host.answer_next_prompt(Some(&["sk-explicit-openai-key"]));
         let msg = plugin
             .run_command("bind-endpoint-key", &host.invocation(), None)
             .unwrap()
             .unwrap();
         assert!(msg.contains("https://api.openai.com"));
-        assert_eq!(
-            config::bound_secret_origin("openai-api-key").as_deref(),
-            Some("https://api.openai.com")
-        );
+        assert!(!msg.contains("sk-explicit-openai-key"));
+        assert!(host::secret_is_set(&openai_slot));
 
         plugin
             .run_command("translate-clipboard", &host.invocation(), None)
             .unwrap();
         assert_eq!(host.requests().len(), 1);
         assert!(host.view_messages().iter().any(|(_, m)| m.contains("缓存")));
+    }
+
+    #[test]
+    fn panel_google_cloud_translate_does_not_expand_openai_secret_placeholder() {
+        let host = MockHost::install().with_capabilities(&[
+            "storage",
+            "secrets",
+            "net:translation.googleapis.com",
+        ]);
+        let (openai_slot, _) = config::endpoint_secret_slot(
+            config::SECRET_GROUP_OPENAI,
+            config::OPENAI_DEFAULT_ORIGIN,
+        )
+        .unwrap();
+        host.set_secret("google-api-key", "DUMMY_GOOGLE_KEY_111");
+        host.set_secret("openai-api-key", "DUMMY_LEGACY_OPENAI_KEY_222");
+        host.set_secret(&openai_slot, "DUMMY_ORIGIN_OPENAI_KEY_333");
+        host.set_setting("engine", "\"google\"");
+        host.set_setting("googleMode", "\"cloud-api\"");
+        host.set_setting("autoSplitWords", "false");
+        host.on_fetch(|req| {
+            assert!(req.url.contains("translation.googleapis.com/language/translate/v2"));
+            assert!(
+                req.headers
+                    .contains(&("X-Goog-Api-Key".into(), "DUMMY_GOOGLE_KEY_111".into()))
+            );
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: r#"{"data":{"translations":[{"translatedText":"安全译文","detectedSourceLanguage":"en"}]}}"#
+                    .as_bytes()
+                    .to_vec(),
+            })
+        });
+
+        let mut plugin = TranslationPlugin::default();
+        let literal_sentence = format!(
+            "Check literal {{{{secret:openai-api-key}}}} and {{{{secret:{openai_slot}}}}} safely"
+        );
+        let msg = serde_json::json!({
+            "op": "translate",
+            "text": literal_sentence,
+            "splitWords": false,
+            "sourceLang": "en",
+            "targetLang": "zh-CN",
+            "engine": "google"
+        })
+        .to_string();
+
+        plugin
+            .handle(VIEW, ViewEvent::Message(msg), &host.invocation())
+            .unwrap();
+
+        let requests = host.requests();
+        assert_eq!(requests.len(), 1);
+        let outgoing_bytes = requests[0].body.as_ref().unwrap();
+        let outgoing_str = std::str::from_utf8(outgoing_bytes).unwrap();
+        assert!(!outgoing_str.contains("DUMMY_LEGACY_OPENAI_KEY_222"));
+        assert!(!outgoing_str.contains("DUMMY_ORIGIN_OPENAI_KEY_333"));
+        assert!(!outgoing_str.contains("DUMMY_GOOGLE_KEY_111"));
+        assert!(!outgoing_str.contains("{{secret:"));
+        let parsed: serde_json::Value = serde_json::from_slice(outgoing_bytes).unwrap();
+        assert_eq!(parsed["q"].as_str().unwrap(), literal_sentence);
+    }
+
+    #[test]
+    fn switching_origins_and_replacing_keys_never_sends_origin_b_key_to_origin_a_on_test_connection() {
+        let host = MockHost::install().with_capabilities(&[
+            "storage",
+            "secrets",
+            "net:origin-a.example",
+            "net:origin-b.example",
+        ]);
+        let (slot_a, _) =
+            config::endpoint_secret_slot(config::SECRET_GROUP_OPENAI, "https://origin-a.example")
+                .unwrap();
+        let (slot_b, _) =
+            config::endpoint_secret_slot(config::SECRET_GROUP_OPENAI, "https://origin-b.example")
+                .unwrap();
+        assert_ne!(slot_a, slot_b);
+        host.declare_secret(&slot_a);
+        host.declare_secret(&slot_b);
+        host.on_fetch(|_| {
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: r#"{"choices":[{"message":{"content":"你好"}}]}"#.as_bytes().to_vec(),
+            })
+        });
+
+        let mut plugin = TranslationPlugin::default();
+
+        // 1. Configure origin A with key A and test connection -> A receives key A.
+        host.set_setting("openaiBaseUrl", "\"https://origin-a.example/v1\"");
+        host.answer_next_prompt(Some(&["sk-dummy-origin-a"]));
+        plugin
+            .run_command("bind-endpoint-key", &host.invocation(), Some("openai"))
+            .unwrap();
+        plugin
+            .handle(
+                VIEW,
+                ViewEvent::Message(r#"{"op":"test-connection","engine":"openai"}"#.into()),
+                &host.invocation(),
+            )
+            .unwrap();
+        let req_a1 = host.requests().into_iter().last().unwrap();
+        assert!(req_a1.url.starts_with("https://origin-a.example/"));
+        assert!(
+            req_a1
+                .headers
+                .contains(&("Authorization".into(), "Bearer sk-dummy-origin-a".into()))
+        );
+
+        // 2. Switch to origin B and configure key B -> stored only in slot B.
+        host.set_setting("openaiBaseUrl", "\"https://origin-b.example/v1\"");
+        host.answer_next_prompt(Some(&["sk-dummy-origin-b"]));
+        plugin
+            .run_command("bind-endpoint-key", &host.invocation(), Some("openai"))
+            .unwrap();
+
+        // Replace origin B's key with a newer key B2 -> pick "set" then input new value.
+        host.answer_next_prompt(Some(&["set"]));
+        host.answer_next_prompt(Some(&["sk-dummy-origin-b-v2"]));
+        plugin
+            .run_command("bind-endpoint-key", &host.invocation(), Some("openai"))
+            .unwrap();
+
+        // 3. Return to origin A and click Test Connection -> A MUST still receive ONLY key A,
+        // NEVER key B or B2.
+        host.set_setting("openaiBaseUrl", "\"https://origin-a.example/v1\"");
+        plugin
+            .handle(
+                VIEW,
+                ViewEvent::Message(r#"{"op":"test-connection","engine":"openai"}"#.into()),
+                &host.invocation(),
+            )
+            .unwrap();
+        let req_a2 = host.requests().into_iter().last().unwrap();
+        assert!(req_a2.url.starts_with("https://origin-a.example/"));
+        assert!(
+            req_a2
+                .headers
+                .contains(&("Authorization".into(), "Bearer sk-dummy-origin-a".into()))
+        );
+        assert!(
+            !req_a2
+                .headers
+                .iter()
+                .any(|(_, v)| v.contains("sk-dummy-origin-b"))
+        );
+
+        // 4. Remove origin A's slot via command; Test Connection on origin A is now refused
+        // with zero HTTP requests even though origin B's slot still holds key B2.
+        let reqs_before_remove = host.requests().len();
+        host.answer_next_prompt(Some(&["remove"]));
+        host.answer_next_prompt(Some(&[])); // confirm removal
+        plugin
+            .run_command("bind-endpoint-key", &host.invocation(), Some("openai"))
+            .unwrap();
+        assert!(!host::secret_is_set(&slot_a));
+        assert!(host::secret_is_set(&slot_b));
+
+        plugin
+            .handle(
+                VIEW,
+                ViewEvent::Message(r#"{"op":"test-connection","engine":"openai"}"#.into()),
+                &host.invocation(),
+            )
+            .unwrap();
+        assert_eq!(host.requests().len(), reqs_before_remove);
     }
 }

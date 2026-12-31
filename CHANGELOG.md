@@ -1,3 +1,12 @@
+## 0.5.5 (OpenIDEA API 1.26)
+
+- **Prevent host secret placeholder expansion in request bodies & headers**:
+  - Added `serialize_json_body_safe` across all JSON POST paths (Google Cloud v2, Microsoft Edge/Azure + dictionary lookup, OpenAI streaming & non-streaming, DeepL, and OpenAI TTS) to escape `{` as `\u007b` inside JSON string literals after serialization, plus XML escaping `{` as `&#123;` in Azure Speech / Edge SSML bodies and `{{secret:` guards on form-urlencoded bodies and `Ocp-Apim-Subscription-Region` headers.
+  - Verified with mock-transport tests inspecting outgoing bytes after host secret substitution that translating or speaking literal `{{secret:...}}` text never leaks any provider's secret into another provider's request.
+- **Per-origin secret slots via `[[contributes.secretGroups]]` (API 1.26)**:
+  - Replaced shared configurable-endpoint secret slots (`openai-api-key`, `openai-tts-api-key`, `deepl-api-key`, `microsoft-api-key`) with per-origin secret groups (`openai-key`, `openai-tts-key`, `deepl-key`, `microsoft-key`) keyed by `<normalized-host>-<sha256-16>`.
+  - Replacing or removing a key for one origin can never affect or leak into another origin when switching endpoints back and forth; existing legacy shared credentials are never reused automatically and require explicit per-origin setup via **Translation: Configure API Key for Current Endpoint** (`bind-endpoint-key`).
+
 ## 0.5.4 (OpenIDEA API 1.26)
 
 - **Optional `temperature` and `reasoning_effort` for OpenAI-compatible engines (#8)**:
